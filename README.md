@@ -53,6 +53,8 @@ You can also drag the game's `.exe` onto the window, or press Enter in the path 
 
 Language (follows Windows on first start), default guest permissions, clipboard behaviour and the update check are on the **Settings** tab. The update check is one anonymous request to github.com on start and can be switched off.
 
+Under **Settings > Streaming**, set the host bitrate per guest. The default is **50 Mbps** and **0** requests Steam automatic bitrate. RPF applies the override before invites and restores the previous saved Steam value when the session ends normally. Each guest sets their codec preference on their own device under **Steam > Settings > Remote Play > Advanced Client Options**.
+
 <details>
 <summary><b>More screenshots</b></summary>
 <br>

@@ -31,6 +31,8 @@ pub struct Config {
     /// Guests may use the keyboard / mouse as soon as they join
     pub guest_keyboard: bool,
     pub guest_mouse: bool,
+    /// Remote Play Together host override. Zero restores Steam's automatic bitrate.
+    pub stream_bitrate_mbps: u32,
     /// Put each new guest link on the clipboard
     pub copy_link_automatically: bool,
     /// Ask GitHub once per start whether a newer release exists
@@ -45,6 +47,7 @@ impl Default for Config {
             guest_controller_mode: GuestControllerMode::default(),
             guest_keyboard: true,
             guest_mouse: true,
+            stream_bitrate_mbps: 50,
             copy_link_automatically: true,
             check_for_updates: true,
             recent_games: Vec::new(),
@@ -53,6 +56,14 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn stream_bitrate_kbps(mbps: u32) -> Result<i32> {
+        match mbps {
+            0 => Ok(-1),
+            1..=250 => Ok((mbps * 1000) as i32),
+            _ => anyhow::bail!("Remote Play bitrate must be between 0 and 250 Mbps"),
+        }
+    }
+
     pub fn config_path() -> PathBuf {
         let base = dirs_fallback().unwrap_or_else(|| PathBuf::from("."));
         let dir = base.join("RemotePlayForever");
@@ -242,6 +253,24 @@ mod tests {
         assert!(cfg.guest_keyboard);
         assert_eq!(cfg.language, Language::English);
         assert!(cfg.recent_games.is_empty());
+        assert_eq!(cfg.stream_bitrate_mbps, 50);
+    }
+
+    #[test]
+    fn stream_bitrate_units_and_bounds() {
+        assert_eq!(Config::stream_bitrate_kbps(0).unwrap(), -1);
+        assert_eq!(Config::stream_bitrate_kbps(50).unwrap(), 50_000);
+        assert_eq!(Config::stream_bitrate_kbps(250).unwrap(), 250_000);
+        assert!(Config::stream_bitrate_kbps(251).is_err());
+        assert!(Config::stream_bitrate_kbps(u32::MAX).is_err());
+        let cfg: Config = serde_json::from_str(r#"{"stream_bitrate_mbps":25}"#).unwrap();
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Config>(&saved)
+                .unwrap()
+                .stream_bitrate_mbps,
+            25
+        );
     }
 
     #[test]

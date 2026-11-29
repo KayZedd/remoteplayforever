@@ -333,6 +333,68 @@ pub fn active_user() -> u32 {
     steam_registry_dword(r"Software\Valve\Steam\ActiveProcess", "ActiveUser")
 }
 
+/// Snapshot Steam's saved host override before temporarily changing it through IPC.
+pub fn saved_bitrate_override() -> Result<i32> {
+    let account = active_user();
+    anyhow::ensure!(
+        account != 0,
+        "Cannot snapshot bitrate: no signed-in Steam user"
+    );
+    let path = SteamInstallation::detect()?
+        .steam_path
+        .join("userdata")
+        .join(account.to_string())
+        .join("config/localconfig.vdf");
+    let bytes = std::fs::read(&path)
+        .with_context(|| format!("Cannot snapshot Steam bitrate from {}", path.display()))?;
+    parse_bitrate_override(&String::from_utf8_lossy(&bytes))
+}
+
+fn parse_bitrate_override(content: &str) -> Result<i32> {
+    let mut stack = Vec::new();
+    let mut pending = None;
+    let mut found = None;
+    let mut root_seen = false;
+    for line in content.lines() {
+        match line.trim() {
+            "{" => {
+                let key = pending
+                    .take()
+                    .context("Invalid Steam configuration block")?;
+                if stack.is_empty() && key == "UserLocalConfigStore" {
+                    root_seen = true;
+                }
+                stack.push(key);
+            }
+            "}" => {
+                anyhow::ensure!(stack.pop().is_some(), "Unbalanced Steam configuration");
+            }
+            _ => {
+                let tokens = extract_quoted_tokens(line);
+                if tokens.len() == 1 {
+                    pending = Some(tokens[0].clone());
+                }
+                if tokens.len() == 2
+                    && stack == ["UserLocalConfigStore", "streaming_v2"]
+                    && tokens[0] == "BitrateOverride"
+                {
+                    anyhow::ensure!(found.is_none(), "Duplicate Steam bitrate override");
+                    found = Some(
+                        tokens[1]
+                            .parse::<i32>()
+                            .context("Invalid Steam bitrate override")?,
+                    );
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        root_seen && stack.is_empty(),
+        "Incomplete Steam configuration"
+    );
+    Ok(found.unwrap_or(-1))
+}
+
 /// Launch a Steam application under its own AppID via steam.exe or the URL protocol
 pub fn launch_steam_app(appid: u32, args: &[String]) -> Result<()> {
     let url = format!("steam://rungameid/{appid}");
@@ -456,6 +518,23 @@ pub fn detect_target_steam_appid(target_path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitrate_snapshot_uses_only_the_host_setting() {
+        let text = "\"UserLocalConfigStore\"\n{\n\"other\"\n{\n\"BitrateOverride\" \"999\"\n}\n\"streaming_v2\"\n{\n\"BitrateOverride\" \"75000\"\n}\n}";
+        assert_eq!(parse_bitrate_override(text).unwrap(), 75000);
+        assert_eq!(
+            parse_bitrate_override("\"UserLocalConfigStore\"\n{\n}").unwrap(),
+            -1
+        );
+        assert!(parse_bitrate_override("").is_err());
+        assert!(parse_bitrate_override(&text[..text.len() - 1]).is_err());
+        assert!(parse_bitrate_override(&text.replace("75000", "bad")).is_err());
+        assert_eq!(
+            parse_bitrate_override(&text.replace("75000", "0")).unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn test_extract_quoted_tokens() {

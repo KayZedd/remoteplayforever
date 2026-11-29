@@ -243,6 +243,26 @@ struct Host {
     want: GuestInputs,
     guest_connected: bool,
     overlay_refreshed: bool,
+    bitrate_override: Option<BitrateOverride>,
+}
+
+type SetBitrateFn = unsafe extern "C" fn(*mut c_void, i32);
+
+/// Restores on normal teardown, startup errors and unwinding, including parent-pipe EOF.
+struct BitrateOverride {
+    rcm: *mut c_void,
+    set: SetBitrateFn,
+    previous: i32,
+}
+
+impl Drop for BitrateOverride {
+    fn drop(&mut self) {
+        unsafe { (self.set)(self.rcm, self.previous) };
+        log(&format!(
+            "rpt: restored Steam bitrate override to {} kbps",
+            self.previous
+        ));
+    }
 }
 
 /// Error for a Steam client build whose internals no longer match what this host expects.
@@ -409,12 +429,55 @@ impl Host {
                 want: inputs,
                 guest_connected: false,
                 overlay_refreshed: false,
+                bitrate_override: None,
             })
         }
     }
 
     fn method(&self, name: &str) -> Option<*const c_void> {
         self.names.get(name).map(|&i| unsafe { vfn(self.rcm, i) })
+    }
+
+    /// Verified on the installed x64 client: this IPC stub serializes one signed i32,
+    /// without an AppID or guest argument. Steam persists it as streaming_v2/BitrateOverride.
+    /// The call returns void: issuing it is not proof of a negotiated limit or a wire-rate cap.
+    fn apply_stream_settings(&mut self, mbps: u32) -> Result<(), String> {
+        let kbps = crate::config::Config::stream_bitrate_kbps(mbps).map_err(|e| e.to_string())?;
+        let f = self
+            .method("SetRemotePlayTogetherBitrateOverride")
+            .ok_or_else(|| unsupported("SetRemotePlayTogetherBitrateOverride"))?;
+        if self.bitrate_override.is_some() {
+            return Err("Session bitrate override is already active".into());
+        }
+        let previous = crate::steam::saved_bitrate_override().map_err(|e| format!("{e:#}"))?;
+        let set: SetBitrateFn = unsafe { std::mem::transmute(f) };
+        self.bitrate_override = Some(BitrateOverride {
+            rcm: self.rcm,
+            set,
+            previous,
+        });
+        log(&format!(
+            "rpt: saved Steam bitrate override: {previous} kbps"
+        ));
+        unsafe { set(self.rcm, kbps) };
+        let message = if mbps == 0 {
+            tr(
+                "Requested Steam automatic bitrate",
+                "Przywrócono automatyczny bitrate Steam",
+            )
+            .to_string()
+        } else {
+            format!(
+                "{}: {mbps} Mbps {}",
+                tr("Requested host bitrate limit", "Żądany limit bitrate hosta"),
+                tr("per guest", "na gościa")
+            )
+        };
+        log(&format!(
+            "rpt: {message}; SetRemotePlayTogetherBitrateOverride({kbps}); negotiation unverified"
+        ));
+        status(message);
+        Ok(())
     }
 
     fn call_void(&self, name: &str) {
@@ -712,6 +775,7 @@ impl Host {
             self.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", false);
         }
         self.pump(Duration::from_millis(300));
+        self.bitrate_override.take();
     }
 
     fn run(&mut self, commands: Receiver<HostCommand>) {
@@ -772,7 +836,12 @@ unsafe fn module_image(base: usize) -> Option<&'static [u8]> {
 }
 
 /// Entry point of `--host-session`. Returns the process exit code.
-pub fn run_host(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> i32 {
+pub fn run_host(
+    appid: u32,
+    desktop_stream: bool,
+    inputs: GuestInputs,
+    stream_bitrate_mbps: u32,
+) -> i32 {
     log(&format!(
         "rpt: host starting appid={appid} desktop_stream={desktop_stream} inputs={inputs:?}"
     ));
@@ -787,6 +856,11 @@ pub fn run_host(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> i32 {
             return 2;
         }
     };
+
+    if let Err(e) = host.apply_stream_settings(stream_bitrate_mbps) {
+        emit(HostEvent::Error(e));
+        return 3;
+    }
 
     // Commands come from the parent over stdin; EOF (parent gone) ends the session.
     let (tx, commands) = mpsc::channel();
@@ -840,6 +914,29 @@ pub fn run_host(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitrate_is_restored_on_scope_exit_and_unwind() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        unsafe extern "C" fn set_value(ptr: *mut c_void, value: i32) {
+            unsafe { &*ptr.cast::<AtomicI32>() }.store(value, Ordering::SeqCst);
+        }
+        for unwind in [false, true] {
+            let value = AtomicI32::new(75000);
+            let result = std::panic::catch_unwind(|| {
+                let _guard = BitrateOverride {
+                    rcm: (&value as *const AtomicI32).cast_mut().cast(),
+                    set: set_value,
+                    previous: value.load(Ordering::SeqCst),
+                };
+                value.store(50000, Ordering::SeqCst);
+                assert_eq!(value.load(Ordering::SeqCst), 50000);
+                assert!(!unwind, "simulate startup failure after applying override");
+            });
+            assert_eq!(result.is_err(), unwind);
+            assert_eq!(value.load(Ordering::SeqCst), 75000);
+        }
+    }
 
     const BASE: usize = 0x1_8000_0000;
 
