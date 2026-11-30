@@ -334,6 +334,7 @@ pub fn active_user() -> u32 {
 }
 
 /// Snapshot Steam's saved host override before temporarily changing it through IPC.
+/// Steam may not have flushed a recent in-memory change to localconfig.vdf yet.
 pub fn saved_bitrate_override() -> Result<i32> {
     let account = active_user();
     anyhow::ensure!(

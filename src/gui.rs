@@ -1155,10 +1155,13 @@ impl RemotePlayApp {
                     )
                     .changed();
             });
-            ui.label(RichText::new(tr(
-                "Applies during the session; restores your previous Steam setting afterward. 0 = automatic.",
-                "Obowiązuje podczas sesji; potem przywraca poprzednie ustawienie Steam. 0 = automatycznie.",
-            )).weak());
+            ui.label(
+                RichText::new(tr(
+                    "Applies during the session. 0 uses your current Steam setting.",
+                    "Obowiązuje podczas sesji. 0 używa bieżącego ustawienia Steam.",
+                ))
+                .weak(),
+            );
             ui.add_space(8.0);
             ui.label(tr(
                 "Each guest sets their codec preference on their own Steam device.",
