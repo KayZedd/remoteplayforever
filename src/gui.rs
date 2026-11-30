@@ -199,22 +199,10 @@ fn controller_mode_name(mode: GuestControllerMode) -> &'static str {
 }
 
 fn motion_label(text: &str) -> String {
-    format!("\u{e001} {text}")
+    format!("🎮 {text}")
 }
 
 fn apply_theme(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "motion".into(),
-        egui::FontData::from_static(include_bytes!("../assets/motion.ttf")).into(),
-    );
-    fonts
-        .families
-        .get_mut(&egui::FontFamily::Proportional)
-        .unwrap()
-        .insert(0, "motion".into());
-    ctx.set_fonts(fonts);
-
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         use egui::{FontFamily::Proportional, FontId, TextStyle};
