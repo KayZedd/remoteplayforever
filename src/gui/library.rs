@@ -362,7 +362,7 @@ impl Shell {
             .small()
             .children(VIEWS.iter().map(|(v, icon, tip)| {
                 Button::new(("view", *v as usize))
-                    .icon(icon.clone())
+                    .icon(*icon)
                     .tooltip(*tip)
                     .selected(*v == view)
             }))
