@@ -33,6 +33,9 @@ pub struct Config {
     pub guest_mouse: bool,
     /// Remote Play Together host override. Zero leaves Steam's bitrate setting alone.
     pub stream_bitrate_mbps: u32,
+    pub forward_motion: bool,
+    pub motion_ip: String,
+    pub motion_port: u16,
     /// Put each new guest link on the clipboard
     pub copy_link_automatically: bool,
     /// Ask GitHub once per start whether a newer release exists
@@ -48,6 +51,9 @@ impl Default for Config {
             guest_keyboard: true,
             guest_mouse: true,
             stream_bitrate_mbps: 0,
+            forward_motion: false,
+            motion_ip: "127.0.0.1".into(),
+            motion_port: 26760,
             copy_link_automatically: true,
             check_for_updates: true,
             recent_games: Vec::new(),
@@ -218,6 +224,11 @@ mod tests {
         assert_eq!(cfg.language, Language::English);
         assert_eq!(cfg.guest_controller_mode, GuestControllerMode::Auto);
         assert!(cfg.guest_keyboard && cfg.guest_mouse && cfg.copy_link_automatically);
+        assert!(!cfg.forward_motion);
+        assert_eq!(
+            (cfg.motion_ip.as_str(), cfg.motion_port),
+            ("127.0.0.1", 26760)
+        );
         assert!(cfg.check_for_updates);
     }
 
