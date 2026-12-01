@@ -1144,6 +1144,40 @@ impl RemotePlayApp {
         let mut changed = false;
 
         card(ui, CARD, |ui| {
+            section_title(ui, tr("Streaming", "Strumieniowanie"));
+            ui.horizontal(|ui| {
+                ui.label(tr("Host bitrate per guest", "Bitrate hosta na gościa"));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut self.config.stream_bitrate_mbps)
+                            .range(0..=250)
+                            .suffix(" Mbps"),
+                    )
+                    .changed();
+            });
+            ui.label(
+                RichText::new(tr(
+                    "Applies during the session. 0 uses your current Steam setting.",
+                    "Obowiązuje podczas sesji. 0 używa bieżącego ustawienia Steam.",
+                ))
+                .weak(),
+            );
+            ui.add_space(8.0);
+            ui.label(tr(
+                "Each guest sets their codec preference on their own Steam device.",
+                "Każdy gość wybiera preferowany kodek na swoim urządzeniu w Steam.",
+            ));
+            ui.label(tr(
+                "Steam > Settings > Remote Play > Advanced Client Options > HEVC Video (hover for help)",
+                "Steam > Ustawienia > Remote Play > Zaawansowane opcje klienta > HEVC Video (najedź po wskazówki)",
+            )).on_hover_text(tr(
+                "Enable HEVC Video to allow HEVC/H.265. For H.264, disable HEVC and any other optional codecs shown (AV1 or Pyrowave). Steam Link labels may vary.",
+                "Włącz HEVC Video, aby zezwolić na HEVC/H.265. Dla H.264 wyłącz HEVC i inne widoczne opcjonalne kodeki (AV1 lub Pyrowave). Nazwy w Steam Link mogą się różnić.",
+            ));
+        });
+        ui.add_space(4.0);
+
+        card(ui, CARD, |ui| {
             section_title(ui, tr("Interface", "Interfejs"));
             egui::Grid::new("settings_interface")
                 .num_columns(2)

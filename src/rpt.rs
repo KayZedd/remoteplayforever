@@ -20,6 +20,7 @@ use crate::session::{GuestInputs, HostCommand, HostEvent, InputKind};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -243,6 +244,55 @@ struct Host {
     want: GuestInputs,
     guest_connected: bool,
     overlay_refreshed: bool,
+    bitrate_override: Option<BitrateOverride>,
+}
+
+type SetBitrateFn = unsafe extern "C" fn(*mut c_void, i32);
+
+/// Restores on normal teardown, startup errors and unwinding, including parent-pipe EOF.
+struct BitrateOverride {
+    rcm: *mut c_void,
+    set: SetBitrateFn,
+    previous: i32,
+    marker: PathBuf,
+    _session_lock: std::fs::File,
+}
+
+impl Drop for BitrateOverride {
+    fn drop(&mut self) {
+        unsafe { (self.set)(self.rcm, self.previous) };
+        if let Err(error) = std::fs::remove_file(&self.marker) {
+            log(&format!(
+                "rpt: could not clear bitrate recovery marker: {error}"
+            ));
+        }
+        log(&format!(
+            "rpt: restored Steam bitrate override to {} kbps",
+            self.previous
+        ));
+    }
+}
+
+fn save_bitrate_marker(path: &Path, previous: i32) -> std::io::Result<()> {
+    // The caller holds the account lock. Publish only a complete, synced value.
+    let temp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&temp)?;
+    writeln!(file, "{previous}")?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(temp, path)
+}
+
+fn recover_bitrate_marker(path: &Path, restore: impl FnOnce(i32)) -> anyhow::Result<Option<i32>> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let previous = contents.trim().parse::<i32>()?;
+    restore(previous);
+    std::fs::remove_file(path)?;
+    Ok(Some(previous))
 }
 
 /// Error for a Steam client build whose internals no longer match what this host expects.
@@ -409,12 +459,81 @@ impl Host {
                 want: inputs,
                 guest_connected: false,
                 overlay_refreshed: false,
+                bitrate_override: None,
             })
         }
     }
 
     fn method(&self, name: &str) -> Option<*const c_void> {
         self.names.get(name).map(|&i| unsafe { vfn(self.rcm, i) })
+    }
+
+    /// Verified on the installed x64 client: this IPC stub serializes one signed i32,
+    /// without an AppID or guest argument. Steam persists it as streaming_v2/BitrateOverride.
+    /// The call returns void: issuing it is not proof of a negotiated limit or a wire-rate cap.
+    fn apply_stream_settings(&mut self, mbps: u32) -> Result<(), String> {
+        let kbps = crate::config::Config::stream_bitrate_kbps(mbps).map_err(|e| e.to_string())?;
+        let account = crate::steam::active_user();
+        if account == 0 {
+            return if kbps.is_none() {
+                Ok(())
+            } else {
+                Err("No signed-in Steam user for the bitrate override".into())
+            };
+        }
+        let marker = crate::config::Config::config_path()
+            .with_file_name(format!("steam-bitrate-{account}.restore"));
+        if kbps.is_none() && !marker.try_exists().map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(marker.with_extension("lock"))
+            .map_err(|e| format!("Cannot open bitrate recovery lock: {e}"))?;
+        lock.try_lock()
+            .map_err(|e| format!("Cannot claim bitrate recovery lock: {e}"))?;
+        let f = self
+            .method("SetRemotePlayTogetherBitrateOverride")
+            .ok_or_else(|| unsupported("SetRemotePlayTogetherBitrateOverride"))?;
+        let set: SetBitrateFn = unsafe { std::mem::transmute(f) };
+        let recovered = recover_bitrate_marker(&marker, |previous| {
+            unsafe { set(self.rcm, previous) };
+            log(&format!(
+                "rpt: recovered previous Steam bitrate override {previous} kbps"
+            ));
+        })
+        .map_err(|e| format!("Cannot recover previous Steam bitrate: {e:#}"))?;
+        let Some(kbps) = kbps else { return Ok(()) };
+        let previous = match recovered {
+            Some(previous) => previous,
+            None => crate::steam::saved_bitrate_override().map_err(|e| format!("{e:#}"))?,
+        };
+        save_bitrate_marker(&marker, previous)
+            .map_err(|e| format!("Cannot save Steam bitrate for recovery: {e}"))?;
+        self.bitrate_override = Some(BitrateOverride {
+            rcm: self.rcm,
+            set,
+            previous,
+            marker,
+            _session_lock: lock,
+        });
+        log(&format!(
+            "rpt: saved Steam bitrate override: {previous} kbps"
+        ));
+        unsafe { set(self.rcm, kbps) };
+        let message = format!(
+            "{}: {mbps} Mbps {}",
+            tr("Requested host bitrate limit", "Żądany limit bitrate hosta"),
+            tr("per guest", "na gościa")
+        );
+        log(&format!(
+            "rpt: {message}; SetRemotePlayTogetherBitrateOverride({kbps}); negotiation unverified"
+        ));
+        status(message);
+        Ok(())
     }
 
     fn call_void(&self, name: &str) {
@@ -712,6 +831,7 @@ impl Host {
             self.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", false);
         }
         self.pump(Duration::from_millis(300));
+        self.bitrate_override.take();
     }
 
     fn run(&mut self, commands: Receiver<HostCommand>) {
@@ -772,7 +892,12 @@ unsafe fn module_image(base: usize) -> Option<&'static [u8]> {
 }
 
 /// Entry point of `--host-session`. Returns the process exit code.
-pub fn run_host(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> i32 {
+pub fn run_host(
+    appid: u32,
+    desktop_stream: bool,
+    inputs: GuestInputs,
+    stream_bitrate_mbps: u32,
+) -> i32 {
     log(&format!(
         "rpt: host starting appid={appid} desktop_stream={desktop_stream} inputs={inputs:?}"
     ));
@@ -787,6 +912,14 @@ pub fn run_host(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> i32 {
             return 2;
         }
     };
+
+    if let Err(e) = host.apply_stream_settings(stream_bitrate_mbps) {
+        log(&format!("rpt: warning: could not apply host bitrate: {e}"));
+        status(tr(
+            "Could not apply the host bitrate limit. Hosting with Steam's current setting.",
+            "Nie udało się ustawić limitu bitrate hosta. Sesja użyje bieżącego ustawienia Steam.",
+        ));
+    }
 
     // Commands come from the parent over stdin; EOF (parent gone) ends the session.
     let (tx, commands) = mpsc::channel();
@@ -840,6 +973,59 @@ pub fn run_host(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitrate_is_restored_on_scope_exit_and_unwind() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+        unsafe extern "C" fn set_value(ptr: *mut c_void, value: i32) {
+            unsafe { &*ptr.cast::<AtomicI32>() }.store(value, Ordering::SeqCst);
+        }
+        for unwind in [false, true] {
+            let marker = std::env::temp_dir().join(format!(
+                "rpf-bitrate-test-{}-{unwind}.restore",
+                std::process::id()
+            ));
+            let lock_path = marker.with_extension("lock");
+            let lock = std::fs::File::create(&lock_path).unwrap();
+            save_bitrate_marker(&marker, 75000).unwrap();
+            let value = AtomicI32::new(75000);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = BitrateOverride {
+                    rcm: (&value as *const AtomicI32).cast_mut().cast(),
+                    set: set_value,
+                    previous: value.load(Ordering::SeqCst),
+                    marker: marker.clone(),
+                    _session_lock: lock,
+                };
+                value.store(50000, Ordering::SeqCst);
+                assert_eq!(value.load(Ordering::SeqCst), 50000);
+                assert!(!unwind, "simulate startup failure after applying override");
+            }));
+            assert_eq!(result.is_err(), unwind);
+            assert_eq!(value.load(Ordering::SeqCst), 75000);
+            assert!(!marker.exists());
+            std::fs::remove_file(lock_path).unwrap();
+        }
+    }
+
+    #[test]
+    fn stale_marker_restores_once_and_is_removed() {
+        let marker = std::env::temp_dir().join(format!(
+            "rpf-stale-bitrate-test-{}.restore",
+            std::process::id()
+        ));
+        save_bitrate_marker(&marker, -1).unwrap();
+        let mut current = 50000;
+        assert_eq!(
+            recover_bitrate_marker(&marker, |prior| current = prior).unwrap(),
+            Some(-1)
+        );
+        assert_eq!(current, -1);
+        assert_eq!(
+            recover_bitrate_marker(&marker, |_| panic!("already recovered")).unwrap(),
+            None
+        );
+    }
 
     const BASE: usize = 0x1_8000_0000;
 

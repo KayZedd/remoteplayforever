@@ -121,7 +121,12 @@ fn main() -> Result<()> {
             mouse: !cli.no_mouse,
             controller: !cli.no_controller,
         };
-        std::process::exit(rpt::run_host(appid, cli.desktop_stream, inputs));
+        std::process::exit(rpt::run_host(
+            appid,
+            cli.desktop_stream,
+            inputs,
+            config.stream_bitrate_mbps,
+        ));
     }
 
     runner::log("--- RemotePlayForever started ---");
