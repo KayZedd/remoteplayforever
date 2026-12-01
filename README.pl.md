@@ -43,8 +43,8 @@ Uruchomić można wszystko, co startuje z `.exe`. Gry, w które ktoś faktycznie
 
 1. Uruchom **Steam** i zaloguj się.
 2. [Zainstaluj](https://github.com/KayZedd/remoteplayforever/releases/latest) i uruchom **RemotePlayForever**. Bez instalacji? Pobierz `remoteplayforever-X.Y.Z-portable.exe` z tej samej strony i uruchom z dowolnego miejsca (bez skrótu w menu Start i opcji pod prawym przyciskiem).
-3. Na zakładce **Uruchom grę** wybierz `.exe` gry (albo tytuł na zakładce **Gry ze Steam**) i kliknij **Uruchom z Remote Play Together**.
-4. Po kilku sekundach **link dla gościa** jest w schowku. Wyślij go znajomemu.
+3. W **Bibliotece** wybierz grę albo dodaj dowolny `.exe` przyciskiem **Dodaj grę**, potem kliknij **Graj z Remote Play Together** (albo kliknij dwukrotnie okładkę). Biblioteka to siatka okładek z lokalnej pamięci podręcznej Steam, z wyszukiwaniem, filtrami i widokiem listy.
+4. Zaproś znajomych: wybierz ich w sekcji **Zaproś znajomych ze Steam** obok gry (zaproszenie trafia na ich czat Steam), otwórz okno zaproszeń Steam albo wyślij **link dla gościa**, który po kilku sekundach od startu jest w schowku.
 5. Zamknij grę albo kliknij **Zakończ sesję**, żeby rozłączyć gości.
 
 Panel sesji pokazuje link, przycisk **Kolejny gość** (jeden link to jedna osoba) i przełączniki klawiatury, myszy i pada gości na żywo.
@@ -84,7 +84,7 @@ Język (przy pierwszym starcie zgodny z Windows), domyślne uprawnienia gości, 
 Aplikacja podłącza się do uruchomionego, zalogowanego klienta Steam przez `steamclient64.dll` i wywołuje jego wewnętrzny `IClientRemoteClientManager`, ten sam interfejs, którego overlay Steama używa do "Zaproś do Remote Play Together":
 
 1. `BCreateRemotePlayGroup(AppID)` tworzy grupę Remote Play Together dla gry.
-2. `BCreateRemotePlayInviteAndSession` tworzy miejsce dla gościa i zwraca **link z zaproszeniem**.
+2. `BCreateRemotePlayInviteAndSession` tworzy miejsce dla gościa. Bez SteamID zwraca **link z zaproszeniem**; z SteamID znajomego Steam wysyła zaproszenie bezpośrednio do niego. Lista znajomych pochodzi z `localconfig.vdf` zalogowanego konta.
 3. `SetPerUser{Keyboard,Mouse,Controller}InputEnabled` daje gościom sterowanie.
 4. `DisbandRemotePlayTogetherGroup` rozłącza gości po zamknięciu gry.
 

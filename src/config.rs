@@ -22,6 +22,16 @@ pub enum GuestControllerMode {
     Enabled,
 }
 
+/// How the library shows games.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LibraryView {
+    /// Cover art cards
+    #[default]
+    Grid,
+    /// One row per game
+    List,
+}
+
 /// User settings. Every field has a default, so configs written by other versions still load.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +51,7 @@ pub struct Config {
     /// Ask GitHub once per start whether a newer release exists
     pub check_for_updates: bool,
     pub recent_games: Vec<RecentGame>,
+    pub library_view: LibraryView,
 }
 
 impl Default for Config {
@@ -57,6 +68,7 @@ impl Default for Config {
             copy_link_automatically: true,
             check_for_updates: true,
             recent_games: Vec::new(),
+            library_view: LibraryView::Grid,
         }
     }
 }
@@ -237,6 +249,7 @@ mod tests {
         let cfg: Config = serde_json::from_str(r#"{"language":"Polish"}"#).unwrap();
         assert!(cfg.check_for_updates);
         assert_eq!(cfg.language, Language::Polish);
+        assert_eq!(cfg.library_view, LibraryView::Grid);
     }
 
     #[test]

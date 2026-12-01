@@ -17,7 +17,7 @@
 use crate::i18n::tr;
 use crate::runner::log;
 use crate::session::{GuestInputs, HostCommand, HostEvent, InputKind};
-use crate::steam::vfn;
+use crate::steam::{STEAM_ID_BASE, vfn};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::io::{BufRead, Write};
@@ -46,7 +46,6 @@ const REQUIRED_METHODS: [&str; 4] = [
 ];
 
 const INDIVIDUAL_ACCOUNT_HIGH: u64 = 0x0110_0001;
-const STEAM_ID_BASE: u64 = 76_561_197_960_265_728;
 const MAX_CALLBACK_PAYLOAD: usize = 4096;
 
 #[repr(C)]
@@ -739,8 +738,10 @@ impl Host {
         .into())
     }
 
-    /// Create one guest slot in the live group and wait for its join link.
-    fn add_guest_link(&mut self) -> Option<String> {
+    /// Create one guest slot in the live group, addressed to `steam` (a SteamID64) or, with 0,
+    /// to whoever opens the join link. `None` when there is no group; otherwise whether Steam
+    /// accepted the call.
+    fn create_invite(&mut self, steam: u64) -> Option<bool> {
         let group = self.group();
         if group == 0 {
             emit(HostEvent::Error(
@@ -758,7 +759,7 @@ impl Host {
         self.max_invited_guest = self.max_invited_guest.max(guest_id);
 
         let player = RemotePlayPlayer {
-            steam_id: 0,
+            steam_id: steam,
             guest_id,
             group_id: group,
             ..Default::default()
@@ -771,9 +772,31 @@ impl Host {
                 unsafe { f(self.rcm, &player, self.appid) != 0 }
             });
         log(&format!(
-            "rpt: BCreateRemotePlayInviteAndSession={created} group={group} guest={guest_id} app={}",
+            "rpt: BCreateRemotePlayInviteAndSession={created} group={group} guest={guest_id} steam={steam} app={}",
             self.appid
         ));
+        Some(created)
+    }
+
+    /// Invite a Steam friend; Steam delivers it to their chat, no link involved.
+    fn invite_friend(&mut self, steam: u64) {
+        match self.create_invite(steam) {
+            Some(true) => emit(HostEvent::Invited(steam)),
+            Some(false) => emit(HostEvent::Error(
+                tr(
+                    "Steam did not send the invite",
+                    "Steam nie wysłał zaproszenia",
+                )
+                .into(),
+            )),
+            None => {}
+        }
+        self.pump(Duration::from_millis(300));
+    }
+
+    /// Create one guest slot in the live group and wait for its join link.
+    fn add_guest_link(&mut self) -> Option<String> {
+        self.create_invite(0)?;
 
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
@@ -850,6 +873,8 @@ impl Host {
                     Ok(HostCommand::AddLink) => {
                         self.add_guest_link();
                     }
+                    Ok(HostCommand::Invite(steam)) => self.invite_friend(steam),
+                    Ok(HostCommand::ShowInviteUi) => self.show_overlay(),
                     Ok(HostCommand::SetInput(kind, on)) => {
                         match kind {
                             InputKind::Keyboard => self.want.keyboard = on,

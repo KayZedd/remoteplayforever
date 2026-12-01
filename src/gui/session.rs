@@ -21,6 +21,8 @@ pub struct SessionView {
     pub motion: bool,
     pub guest_connected: bool,
     pub guests: Vec<String>,
+    /// Friends (SteamID64) Steam sent an invite to.
+    pub invited: Vec<u64>,
     pub finished: bool,
 }
 
@@ -52,6 +54,16 @@ impl SessionView {
                 if !self.guests.contains(&name) {
                     self.guests.push(name);
                 }
+            }
+            HostEvent::Invited(steam) => {
+                if !self.invited.contains(&steam) {
+                    self.invited.push(steam);
+                }
+                self.status = tr(
+                    "Invite sent. It shows up in your friend's Steam chat.",
+                    "Zaproszenie wysłane. Pojawi się na czacie Steam znajomego.",
+                )
+                .into();
             }
             HostEvent::Error(msg) => self.error = Some(msg),
             HostEvent::Stopped => self.status = tr("Session ended.", "Sesja zakończona.").into(),
@@ -437,6 +449,17 @@ mod tests {
             );
         }
         assert_eq!(view.guests, ["Ala"]);
+    }
+
+    #[test]
+    fn an_invited_friend_is_remembered_once() {
+        let mut view = SessionView::default();
+        assert_eq!(view.apply(HostEvent::Invited(9), true), None);
+        view.apply(HostEvent::Invited(9), true);
+        view.apply(HostEvent::Invited(4), true);
+        assert_eq!(view.invited, [9, 4]);
+        assert!(view.status.starts_with("Invite sent"));
+        assert!(view.link.is_none());
     }
 
     #[test]

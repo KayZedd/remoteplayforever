@@ -34,7 +34,13 @@ pub enum HostEvent {
     Link(String),
     GuestConnected,
     MotionDisabled,
-    Player { slot: u32, steam: u64, name: String },
+    Player {
+        slot: u32,
+        steam: u64,
+        name: String,
+    },
+    /// Steam accepted an invite to this friend (SteamID64).
+    Invited(u64),
     Error(String),
     Ready,
     Stopped,
@@ -44,6 +50,10 @@ pub enum HostEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostCommand {
     AddLink,
+    /// Invite a Steam friend (SteamID64) directly; it arrives in their Steam chat.
+    Invite(u64),
+    /// Open Steam's own Remote Play Together invite window over the game.
+    ShowInviteUi,
     SetMotion(bool),
     SetInput(InputKind, bool),
     Stop,
@@ -63,6 +73,7 @@ impl HostEvent {
             HostEvent::Player { slot, steam, name } => {
                 format!("PLAYER {slot} {steam} {}", one_line(name))
             }
+            HostEvent::Invited(steam) => format!("INVITED {steam}"),
             HostEvent::Error(s) => format!("ERROR {}", one_line(s)),
             HostEvent::Ready => "READY".to_string(),
             HostEvent::Stopped => "STOPPED".to_string(),
@@ -84,6 +95,7 @@ impl HostEvent {
                 let name = it.next().unwrap_or("").to_string();
                 Some(HostEvent::Player { slot, steam, name })
             }
+            "INVITED" => Some(HostEvent::Invited(rest.trim().parse().ok()?)),
             "ERROR" => Some(HostEvent::Error(rest.to_string())),
             "MOTION_DISABLED" => Some(HostEvent::MotionDisabled),
             "READY" => Some(HostEvent::Ready),
@@ -97,6 +109,8 @@ impl HostCommand {
     pub fn to_line(self) -> String {
         match self {
             HostCommand::AddLink => "ADD".to_string(),
+            HostCommand::Invite(steam) => format!("INVITE {steam}"),
+            HostCommand::ShowInviteUi => "INVITE_UI".to_string(),
             HostCommand::SetMotion(on) => format!("MOTION {}", u8::from(on)),
             HostCommand::Stop => "STOP".to_string(),
             HostCommand::SetInput(kind, on) => {
@@ -116,6 +130,8 @@ impl HostCommand {
         let on = || it.clone().next().map(|v| v == "1");
         match kind.as_str() {
             "ADD" => Some(HostCommand::AddLink),
+            "INVITE" => Some(HostCommand::Invite(it.clone().next()?.parse().ok()?)),
+            "INVITE_UI" => Some(HostCommand::ShowInviteUi),
             "STOP" => Some(HostCommand::Stop),
             "KBD" => Some(HostCommand::SetInput(InputKind::Keyboard, on()?)),
             "MOUSE" => Some(HostCommand::SetInput(InputKind::Mouse, on()?)),
@@ -233,6 +249,7 @@ mod tests {
                 steam: 76561198000000001,
                 name: "Player 2".into(),
             },
+            HostEvent::Invited(76561198000000002),
             HostEvent::Error("Steam is not running".into()),
             HostEvent::Ready,
             HostEvent::Stopped,
@@ -248,6 +265,8 @@ mod tests {
         assert_eq!(HostEvent::parse("rpt: something happened"), None);
         assert_eq!(HostEvent::parse("@RPT LINK"), None);
         assert_eq!(HostEvent::parse("@RPT WHATEVER 1"), None);
+        assert_eq!(HostEvent::parse("@RPT INVITED"), None);
+        assert_eq!(HostEvent::parse("@RPT INVITED bob"), None);
     }
 
     #[test]
@@ -260,6 +279,8 @@ mod tests {
     fn command_roundtrip() {
         let cmds = [
             HostCommand::AddLink,
+            HostCommand::Invite(76561198000000002),
+            HostCommand::ShowInviteUi,
             HostCommand::Stop,
             HostCommand::SetMotion(true),
             HostCommand::SetMotion(false),
@@ -271,6 +292,8 @@ mod tests {
             assert_eq!(HostCommand::parse(&cmd.to_line()), Some(cmd));
         }
         assert_eq!(HostCommand::parse("KBD"), None);
+        assert_eq!(HostCommand::parse("INVITE"), None);
+        assert_eq!(HostCommand::parse("INVITE friend"), None);
         assert_eq!(HostCommand::parse("nonsense 1"), None);
     }
 }

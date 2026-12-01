@@ -13,7 +13,7 @@ pub use guide::guide_steps;
 use crate::config::Config;
 use crate::i18n::tr;
 use crate::runner::{LaunchPlan, start_launch};
-use crate::steam::{SteamApp, SteamInstallation};
+use crate::steam::{Friend, SteamApp, SteamInstallation};
 use crate::update::UpdateInfo;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -106,12 +106,17 @@ pub struct Shell {
     config: Config,
     steam_found: bool,
     steam_apps: Vec<SteamApp>,
+    /// Steam's folder, for cover art from its library cache.
+    steam_path: Option<PathBuf>,
+    /// Steam friends of the signed-in account, offered for invites during a session.
+    friends: Vec<Friend>,
     entries: Vec<Entry>,
     page: Page,
     filter: Filter,
     path_input: Entity<InputState>,
     args_input: Entity<InputState>,
     search_input: Entity<InputState>,
+    friend_search: Entity<InputState>,
     bitrate_input: Entity<InputState>,
     motion_ip_input: Entity<InputState>,
     motion_port_input: Entity<InputState>,
@@ -136,21 +141,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut config = Config::load();
-        let (steam_found, steam_apps, demo) = if demo {
+        let (steam_found, steam_apps, steam_path, demo) = if demo {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let (steam, recent) = demo::library(now);
             config.recent_games = recent;
             config.recent_games.extend(demo::unplayed_others());
-            (true, steam, Some(demo::paths()))
+            (true, steam, None, Some(demo::paths()))
         } else {
             let steam_inst = SteamInstallation::detect().ok();
             let apps = steam_inst
                 .as_ref()
                 .map(|s| s.get_installed_apps())
                 .unwrap_or_default();
-            (steam_inst.is_some(), apps, None)
+            let path = steam_inst.map(|s| s.steam_path);
+            (path.is_some(), apps, path, None)
         };
         let update_rx =
             (config.check_for_updates && demo.is_none()).then(crate::update::check_in_background);
@@ -174,6 +180,12 @@ impl Shell {
         let path_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_path));
         let args_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_args));
         let search_input = cx.new(|cx| InputState::new(window, cx));
+        let friend_search = cx.new(|cx| InputState::new(window, cx));
+        let friends = if demo.is_some() {
+            demo::friends()
+        } else {
+            crate::steam::friends()
+        };
         let bitrate = config.stream_bitrate_mbps.to_string();
         let bitrate_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -201,6 +213,11 @@ impl Shell {
                     }
                 }),
                 cx.subscribe_in(&search_input, window, |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+                cx.subscribe_in(&friend_search, window, |_, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
@@ -269,12 +286,15 @@ impl Shell {
             config,
             steam_found,
             steam_apps,
+            steam_path,
+            friends,
             entries: Vec::new(),
             page: Page::Library,
             filter: Filter::All,
             path_input,
             args_input,
             search_input,
+            friend_search,
             bitrate_input,
             motion_ip_input,
             motion_port_input,
@@ -356,6 +376,13 @@ impl Shell {
         self.entries = library::build_entries(&self.config.recent_games, &self.steam_apps, |p| {
             game_exists(demo, p)
         });
+        if let Some(steam) = &self.steam_path {
+            for entry in &mut self.entries {
+                if let library::Source::Steam { appid } = entry.source {
+                    entry.cover = crate::steam::library_cover(steam, appid);
+                }
+            }
+        }
     }
 
     fn game_exists(&self, path: &Path) -> bool {
@@ -392,6 +419,10 @@ impl Shell {
                 tr("optional, e.g. -fullscreen", "opcjonalnie, np. -fullscreen"),
             ),
             (&self.search_input, tr("Search games...", "Szukaj gry...")),
+            (
+                &self.friend_search,
+                tr("Search friends...", "Szukaj znajomych..."),
+            ),
             (&self.motion_ip_input, "127.0.0.1"),
             (&self.motion_port_input, "26760"),
         ];
@@ -476,6 +507,9 @@ impl Shell {
 
         let args: Vec<String> = args_str.split_whitespace().map(|s| s.to_string()).collect();
         self.config.add_recent(&path, &args);
+        if self.demo.is_none() {
+            self.friends = crate::steam::friends();
+        }
         self.refresh_entries();
         let inputs = self.config.guest_inputs(&path);
 

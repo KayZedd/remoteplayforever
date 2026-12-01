@@ -135,7 +135,8 @@ impl ActiveLaunch {
     }
 
     /// A launch that starts nothing and plays back `script`, each event after its delay
-    /// (`--demo`). `AddLink` answers with `make_link(n)`; `Stop` ends it with `Stopped`.
+    /// (`--demo`). `AddLink` answers with `make_link(n)`, `Invite` with `Invited`; `Stop` ends it
+    /// with `Stopped`.
     pub fn scripted(
         plan: LaunchPlan,
         game_name: String,
@@ -167,7 +168,12 @@ impl ActiveLaunch {
                         links += 1;
                         let _ = event_tx.send(HostEvent::Link(make_link(links)));
                     }
-                    HostCommand::SetMotion(_) | HostCommand::SetInput(..) => {}
+                    HostCommand::Invite(steam) => {
+                        let _ = event_tx.send(HostEvent::Invited(steam));
+                    }
+                    HostCommand::ShowInviteUi
+                    | HostCommand::SetMotion(_)
+                    | HostCommand::SetInput(..) => {}
                 }
             };
             let mut running = true;
@@ -508,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn scripted_launch_plays_its_events_and_answers_link_requests() {
+    fn scripted_launch_plays_its_events_and_answers_links_and_invites() {
         let ms = Duration::from_millis;
         let launch = ActiveLaunch::scripted(
             LaunchPlan::External,
@@ -526,6 +532,8 @@ mod tests {
         ));
         launch.send(HostCommand::AddLink);
         assert!(matches!(launch.wait_event(), Some(HostEvent::Link(l)) if l == "link-1"));
+        launch.send(HostCommand::Invite(42));
+        assert_eq!(launch.wait_event(), Some(HostEvent::Invited(42)));
         launch.send(HostCommand::Stop);
         assert!(matches!(drain(&launch)[..], [HostEvent::Stopped]));
     }

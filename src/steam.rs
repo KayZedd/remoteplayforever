@@ -520,6 +520,112 @@ pub fn detect_target_steam_appid(target_path: &Path) -> Option<u32> {
     None
 }
 
+/// SteamID64 of the individual account with 32-bit id `account` is this plus the id.
+pub const STEAM_ID_BASE: u64 = 76_561_197_960_265_728;
+
+/// A Steam friend the signed-in user can invite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Friend {
+    pub steam: u64,
+    pub name: String,
+    /// Steam's cached avatar picture, when it has one.
+    pub avatar: Option<PathBuf>,
+}
+
+/// The signed-in user's Steam friends, by name, as the client last saved them in localconfig.vdf.
+/// Empty when Steam or the signed-in user is not found.
+pub fn friends() -> Vec<Friend> {
+    let account = active_user();
+    let Ok(steam) = SteamInstallation::detect() else {
+        return Vec::new();
+    };
+    if account == 0 {
+        return Vec::new();
+    }
+    let path = steam
+        .steam_path
+        .join("userdata")
+        .join(account.to_string())
+        .join("config/localconfig.vdf");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Vec::new();
+    };
+    let avatars = steam.steam_path.join("config").join("avatarcache");
+    parse_friends(&String::from_utf8_lossy(&bytes), account)
+        .into_iter()
+        .map(|(id, name)| {
+            let steam = STEAM_ID_BASE + u64::from(id);
+            let avatar = avatars.join(format!("{steam}.png"));
+            Friend {
+                steam,
+                name,
+                avatar: avatar.is_file().then_some(avatar),
+            }
+        })
+        .collect()
+}
+
+/// (account id, name) of every account under `UserLocalConfigStore/friends`, except `own`,
+/// sorted by name. The block also holds settings; only numeric keys with a name are accounts.
+fn parse_friends(content: &str, own: u32) -> Vec<(u32, String)> {
+    let mut stack: Vec<String> = Vec::new();
+    let mut pending = None;
+    let mut found: Vec<(u32, String)> = Vec::new();
+    for line in content.lines() {
+        match line.trim() {
+            "{" => stack.push(pending.take().unwrap_or_default()),
+            "}" => {
+                stack.pop();
+            }
+            _ => {
+                let tokens = extract_quoted_tokens(line);
+                if tokens.len() == 1 {
+                    pending = Some(tokens[0].clone());
+                }
+                if tokens.len() == 2
+                    && tokens[0] == "name"
+                    && !tokens[1].trim().is_empty()
+                    && stack.len() == 3
+                    && stack[0] == "UserLocalConfigStore"
+                    && stack[1] == "friends"
+                    && let Ok(id) = stack[2].parse::<u32>()
+                    && id != own
+                    && !found.iter().any(|(f, _)| *f == id)
+                {
+                    found.push((id, tokens[1].clone()));
+                }
+            }
+        }
+    }
+    found.sort_by_key(|(_, name)| name.to_lowercase());
+    found
+}
+
+/// Portrait cover art (600x900) the Steam client cached for `appid`, if any. Older clients keep
+/// it as `librarycache/<appid>_library_600x900.jpg`, newer ones in a per-game folder that may
+/// have one more subfolder.
+pub fn library_cover(steam_path: &Path, appid: u32) -> Option<PathBuf> {
+    const FILE: &str = "library_600x900.jpg";
+    let cache = steam_path.join("appcache").join("librarycache");
+    let flat = cache.join(format!("{appid}_{FILE}"));
+    if flat.is_file() {
+        return Some(flat);
+    }
+    let dir = cache.join(appid.to_string());
+    let direct = dir.join(FILE);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let mut nested: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(FILE))
+        .filter(|p| p.is_file())
+        .collect();
+    nested.sort();
+    nested.into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,5 +676,45 @@ mod tests {
             let id = detect_target_steam_appid(p);
             assert_eq!(id, Some(312530));
         }
+    }
+
+    #[test]
+    fn friends_are_the_named_accounts_in_the_friends_block() {
+        let text = "\"UserLocalConfigStore\"\n{\n\t\"friends\"\n\t{\n\t\t\"PersonaName\"\t\t\"me\"\n\t\t\"111\"\n\t\t{\n\t\t\t\"name\"\t\t\"zosia\"\n\t\t\t\"NameHistory\"\n\t\t\t{\n\t\t\t\t\"0\"\t\t\"old\"\n\t\t\t}\n\t\t}\n\t\t\"222\"\n\t\t{\n\t\t\t\"name\"\t\t\"Bartek\"\n\t\t}\n\t\t\"333\"\n\t\t{\n\t\t\t\"avatar\"\t\t\"x\"\n\t\t}\n\t\t\"999\"\n\t\t{\n\t\t\t\"name\"\t\t\"me\"\n\t\t}\n\t\t\"FriendStoreLocalPrefs_1\"\n\t\t{\n\t\t\t\"name\"\t\t\"not a friend\"\n\t\t}\n\t}\n\t\"other\"\n\t{\n\t\t\"444\"\n\t\t{\n\t\t\t\"name\"\t\t\"elsewhere\"\n\t\t}\n\t}\n}\n";
+        assert_eq!(
+            parse_friends(text, 999),
+            [(222, "Bartek".to_string()), (111, "zosia".to_string())]
+        );
+        assert!(parse_friends("", 0).is_empty());
+    }
+
+    #[test]
+    fn library_cover_finds_every_cache_layout() {
+        let root = std::env::temp_dir().join(format!("rpf-covers-{}", std::process::id()));
+        let cache = root.join("appcache").join("librarycache");
+        let write = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"jpg").unwrap();
+        };
+        write(&cache.join("10_library_600x900.jpg"));
+        write(&cache.join("20").join("library_600x900.jpg"));
+        write(&cache.join("30").join("abc123").join("library_600x900.jpg"));
+        std::fs::create_dir_all(cache.join("40")).unwrap();
+
+        assert_eq!(
+            library_cover(&root, 10),
+            Some(cache.join("10_library_600x900.jpg"))
+        );
+        assert_eq!(
+            library_cover(&root, 20),
+            Some(cache.join("20").join("library_600x900.jpg"))
+        );
+        assert_eq!(
+            library_cover(&root, 30),
+            Some(cache.join("30").join("abc123").join("library_600x900.jpg"))
+        );
+        assert_eq!(library_cover(&root, 40), None);
+        assert_eq!(library_cover(&root, 50), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -1,10 +1,11 @@
 //! The game library: recent games and installed Steam games merged into one list, and its page.
 
 use super::{Shell, mono, muted_text};
-use crate::config::{GuestControllerMode, RecentGame};
+use crate::config::{GuestControllerMode, LibraryView, RecentGame};
 use crate::i18n::tr;
 use crate::runner::LaunchPlan;
-use crate::steam::SteamApp;
+use crate::session::HostCommand;
+use crate::steam::{Friend, SteamApp};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -32,6 +33,8 @@ pub struct Entry {
     pub args: Vec<String>,
     /// UTC timestamp of the last launch from this app; `None` if never launched here.
     pub last_played: Option<String>,
+    /// Cover art from Steam's local library cache; `None` draws a generated cover.
+    pub cover: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,7 @@ pub fn build_entries(
             source: steam_app.map_or(Source::Custom, |(a, _)| Source::Steam { appid: a.appid }),
             args: game.args.clone(),
             last_played: (!game.last_played.is_empty()).then(|| game.last_played.clone()),
+            cover: None,
         });
     }
 
@@ -109,6 +113,7 @@ pub fn build_entries(
             source: Source::Steam { appid: a.appid },
             args: Vec::new(),
             last_played: None,
+            cover: None,
         })
         .collect();
     rest.sort_by_key(|e| e.name.to_lowercase());
@@ -164,6 +169,138 @@ fn game_tile(name: &str, size: f32, cx: &App) -> Div {
         .child(initials(name))
 }
 
+/// Width of a grid card's cover; covers are 2:3 portrait like Steam's library art.
+const CARD_WIDTH: f32 = 128.;
+
+const VIEWS: [(LibraryView, IconName, &str); 2] = [
+    (LibraryView::Grid, IconName::LayoutGrid, "Grid"),
+    (LibraryView::List, IconName::List, "List"),
+];
+
+/// Generated portrait art for a game without a cached cover: a gradient in the game's hue,
+/// its initials and its name.
+fn generated_cover(name: &str, width: f32, dark: bool) -> Div {
+    let hue = tile_hue(name);
+    let (top, bottom, fg) = if dark {
+        (
+            hsla(hue, 0.5, 0.3, 1.),
+            hsla(hue, 0.55, 0.12, 1.),
+            hsla(hue, 0.7, 0.88, 1.),
+        )
+    } else {
+        (
+            hsla(hue, 0.65, 0.62, 1.),
+            hsla(hue, 0.6, 0.36, 1.),
+            hsla(0., 0., 1., 1.),
+        )
+    };
+    v_flex()
+        .size_full()
+        .justify_between()
+        .p(px(width / 12.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(top, 0.),
+            linear_color_stop(bottom, 1.),
+        ))
+        .text_color(fg)
+        .child(
+            div()
+                .font_semibold()
+                .text_size(px(width / 3.2))
+                .line_height(px(width / 2.8))
+                .child(initials(name)),
+        )
+        .child(
+            div()
+                .font_medium()
+                .text_size(px((width / 10.).max(10.)))
+                .line_clamp(3)
+                .child(name.to_string()),
+        )
+}
+
+/// A game's 2:3 cover, `width` pixels wide: Steam's cached art, or a generated one.
+fn cover(entry: &Entry, width: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dark = theme.mode.is_dark();
+    let name = entry.name.clone();
+    let art = match &entry.cover {
+        Some(path) => img(path.clone())
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(move || generated_cover(&name, width, dark).into_any_element())
+            .into_any_element(),
+        None => generated_cover(&name, width, dark).into_any_element(),
+    };
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(width * 1.5))
+        .overflow_hidden()
+        .rounded(theme.radius * 1.5)
+        .bg(theme.muted)
+        .child(art)
+}
+
+/// A friend's Steam avatar, or their initials when Steam has not cached one.
+fn avatar(friend: &Friend, cx: &App) -> Div {
+    let theme = cx.theme();
+    let tile = game_tile(&friend.name, 28., cx);
+    let art = match &friend.avatar {
+        Some(path) => {
+            let name = friend.name.clone();
+            let dark = theme.mode.is_dark();
+            img(path.clone())
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || initials_badge(&name, dark).into_any_element())
+                .into_any_element()
+        }
+        None => return tile,
+    };
+    div()
+        .flex_none()
+        .size(px(28.))
+        .overflow_hidden()
+        .rounded(theme.radius)
+        .child(art)
+}
+
+fn initials_badge(name: &str, dark: bool) -> Div {
+    let hue = tile_hue(name);
+    let (bg, fg) = if dark {
+        (hsla(hue, 0.45, 0.24, 1.), hsla(hue, 0.7, 0.82, 1.))
+    } else {
+        (hsla(hue, 0.7, 0.9, 1.), hsla(hue, 0.6, 0.3, 1.))
+    };
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .text_color(fg)
+        .text_xs()
+        .font_semibold()
+        .child(initials(name))
+}
+
+/// A label on the left and its value on the right, for the details list.
+fn detail_row(label: &'static str, value: String, theme: &gpui_kit::component::Theme) -> Div {
+    h_flex()
+        .gap_3()
+        .justify_between()
+        .text_xs()
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
+        .child(div().min_w_0().truncate().child(value))
+}
+
 pub fn count(entries: &[Entry], filter: Filter) -> usize {
     entries.iter().filter(|e| filter.matches(e)).count()
 }
@@ -203,6 +340,7 @@ impl Shell {
         let selected = self.selected_path(cx);
         let session_active = self.session_active();
         let filter = self.filter;
+        let view = self.config.library_view;
 
         let filters = ButtonGroup::new("library-filter")
             .outline()
@@ -215,6 +353,23 @@ impl Shell {
             .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
                 if let Some(ix) = picked.first() {
                     this.filter = Filter::ALL[*ix];
+                    cx.notify();
+                }
+            }));
+
+        let views = ButtonGroup::new("library-view")
+            .outline()
+            .small()
+            .children(VIEWS.iter().map(|(v, icon, tip)| {
+                Button::new(("view", *v as usize))
+                    .icon(icon.clone())
+                    .tooltip(*tip)
+                    .selected(*v == view)
+            }))
+            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
+                if let Some(ix) = picked.first() {
+                    this.config.library_view = VIEWS[*ix].0;
+                    this.save_config();
                     cx.notify();
                 }
             }));
@@ -241,22 +396,67 @@ impl Shell {
             )
         } else {
             tr(
-                "No games yet. Add one with the panel on the right, or drop its .exe on this window.",
-                "Brak gier. Dodaj grę w panelu po prawej albo upuść jej plik .exe na okno.",
+                "No games yet. Add one with the button above, or drop its .exe on this window.",
+                "Brak gier. Dodaj grę przyciskiem powyżej albo upuść jej plik .exe na okno.",
             )
         };
 
-        let rows: Vec<AnyElement> = shown
+        let items: Vec<AnyElement> = shown
             .iter()
             .enumerate()
             .map(|(ix, entry)| {
                 let is_selected = selected
                     .as_deref()
                     .is_some_and(|p| same_path(p, &entry.path));
-                self.render_row(ix, entry, is_selected, session_active, cx)
-                    .into_any_element()
+                match view {
+                    LibraryView::Grid => self
+                        .render_card(ix, entry, is_selected, cx)
+                        .into_any_element(),
+                    LibraryView::List => self
+                        .render_row(ix, entry, is_selected, session_active, cx)
+                        .into_any_element(),
+                }
             })
             .collect();
+        let empty = items.is_empty();
+
+        let body = div()
+            .id("library-items")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_4()
+            .pb_4();
+        let body = if empty {
+            body.child(
+                v_flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .py_16()
+                    .child(
+                        Icon::new(IconName::Gamepad2)
+                            .large()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(muted_text(empty_text, cx)),
+            )
+        } else {
+            match view {
+                LibraryView::Grid => body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .content_start()
+                        .gap_x_3()
+                        .gap_y_4()
+                        .px_2()
+                        .pt_1()
+                        .children(items),
+                ),
+                LibraryView::List => body.child(v_flex().gap_px().children(items)),
+            }
+        };
 
         v_flex()
             .flex_1()
@@ -269,44 +469,95 @@ impl Shell {
                     .pt_5()
                     .pb_3()
                     .child(
-                        h_flex().gap_3().child(
-                            div().flex_1().child(
-                                Input::new(&self.search_input).cleanable(true).prefix(
-                                    Icon::new(IconName::Search)
-                                        .small()
-                                        .text_color(cx.theme().muted_foreground),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.search_input).cleanable(true).prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(cx.theme().muted_foreground),
+                                    ),
                                 ),
+                            )
+                            .child(
+                                Button::new("add-game")
+                                    .outline()
+                                    .icon(IconName::Plus)
+                                    .label(tr("Add game", "Dodaj grę"))
+                                    .tooltip(tr(
+                                        "Pick a game's .exe. You can also drop it on the window.",
+                                        "Wskaż plik .exe gry. Możesz też upuścić go na okno.",
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.browse(window, cx);
+                                    })),
                             ),
-                        ),
                     )
-                    .child(filters),
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_2()
+                            .child(filters)
+                            .child(views),
+                    ),
+            )
+            .child(body)
+    }
+
+    /// A cover card in the grid. Click selects, double click launches.
+    fn render_card(
+        &self,
+        ix: usize,
+        entry: &Entry,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let ring = if is_selected {
+            theme.ring
+        } else {
+            theme.transparent
+        };
+        let hover_ring = if is_selected {
+            theme.ring
+        } else {
+            theme.border
+        };
+        let path = entry.path.clone();
+        let args = entry.args.join(" ");
+
+        v_flex()
+            .id(("game-card", ix))
+            .flex_none()
+            .w(px(CARD_WIDTH + 6.))
+            .gap_1()
+            .cursor_pointer()
+            .child(
+                div()
+                    .p(px(1.))
+                    .rounded(theme.radius * 2.)
+                    .border_2()
+                    .border_color(ring)
+                    .hover(move |s| s.border_color(hover_ring))
+                    .child(cover(entry, CARD_WIDTH, cx)),
             )
             .child(
-                v_flex()
-                    .id("library-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .pb_4()
-                    .gap_px()
-                    .when(rows.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .py_16()
-                                .child(
-                                    Icon::new(IconName::Gamepad2)
-                                        .large()
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                                .child(muted_text(empty_text, cx)),
-                        )
-                    })
-                    .children(rows),
+                div()
+                    .px_1()
+                    .text_xs()
+                    .font_medium()
+                    .truncate()
+                    .when(is_selected, |d| d.text_color(theme.foreground))
+                    .when(!is_selected, |d| d.text_color(theme.muted_foreground))
+                    .child(entry.name.clone()),
             )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.select_game(&path, &args, window, cx);
+                if event.click_count() >= 2 && !this.session_active() {
+                    this.launch_from_inputs(cx);
+                }
+            }))
     }
 
     fn render_row(
@@ -420,6 +671,7 @@ impl Shell {
             )
     }
 
+    /// The right column: the selected game's details, or the form for a game picked by path.
     fn render_launch_panel(
         &mut self,
         window: &mut Window,
@@ -437,18 +689,6 @@ impl Shell {
             .find(|e| has_selected && same_path(&e.path, &path))
             .cloned();
         let theme = cx.theme().clone();
-
-        let title = entry
-            .as_ref()
-            .map(|e| e.name.clone())
-            .or_else(|| {
-                has_selected.then(|| {
-                    path.file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                })
-            })
-            .unwrap_or_else(|| tr("Launch a game", "Uruchom grę").to_string());
 
         let (plan_color, plan_icon, plan_text): (Hsla, IconName, String) = if has_selected {
             match self.plan_for(&path) {
@@ -485,12 +725,19 @@ impl Shell {
                 theme.muted_foreground,
                 IconName::Info,
                 tr(
-                    "Pick a game in the list, browse for its .exe, or drop the file on this window.",
-                    "Wybierz grę z listy, wskaż jej plik .exe albo upuść go na okno.",
+                    "Pick a game in the library, add one by its .exe, or drop the file on this window.",
+                    "Wybierz grę z biblioteki, dodaj ją przez plik .exe albo upuść go na okno.",
                 )
                 .to_string(),
             )
         };
+        let plan = h_flex()
+            .gap_2()
+            .items_start()
+            .text_xs()
+            .text_color(plan_color)
+            .child(Icon::new(plan_icon).xsmall().mt(px(2.)))
+            .child(div().flex_1().min_w_0().child(plan_text));
 
         let mode = self.config.guest_controller_mode;
         let auto_caption = match mode {
@@ -508,10 +755,69 @@ impl Shell {
                 "Goście używają tylko klawiatury i myszy",
             )),
         };
+        let controller = field(tr("Guest controller", "Kontroler dla gości"), &theme)
+            .child(self.controller_segments("launch-controller", cx))
+            .when_some(auto_caption, |this, caption| {
+                this.child(muted_text(caption, cx).text_xs())
+            });
+        let arguments =
+            field(tr("Arguments", "Argumenty"), &theme).child(Input::new(&self.args_input));
+
+        let launch = v_flex()
+            .gap_2()
+            .child(
+                Button::new("launch")
+                    .success()
+                    .large()
+                    .w_full()
+                    .icon(IconName::Play)
+                    .label(tr(
+                        "Play with Remote Play Together",
+                        "Graj z Remote Play Together",
+                    ))
+                    .disabled(!has_selected || session_active)
+                    .on_click(cx.listener(|this, _, _, cx| this.launch_from_inputs(cx))),
+            )
+            .when(
+                self.steam_found && !self.steam_running && !session_active,
+                |this| {
+                    this.child(div().text_xs().text_color(theme.warning).child(tr(
+                        "Steam is not running. Start it and sign in first.",
+                        "Steam nie działa. Najpierw uruchom go i zaloguj się.",
+                    )))
+                },
+            )
+            .when(session_active, |this| {
+                this.child(
+                    muted_text(
+                        tr(
+                            "A session is running. End it to launch another game.",
+                            "Sesja trwa. Zakończ ją, aby uruchomić kolejną grę.",
+                        ),
+                        cx,
+                    )
+                    .text_xs(),
+                )
+            });
 
         let shortcut_path = path.clone();
+        let shortcut = Button::new("shortcut")
+            .ghost()
+            .small()
+            .icon(IconName::Monitor)
+            .label(tr("Create desktop shortcut", "Utwórz skrót na pulpicie"))
+            .tooltip(tr(
+                "Double-clicking the shortcut launches this game and opens a session.",
+                "Dwuklik w skrót uruchamia tę grę i od razu otwiera sesję.",
+            ))
+            .disabled(!has_selected)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.create_shortcut(&shortcut_path);
+                cx.notify();
+            }));
 
-        v_flex()
+        let invites = self.render_invites(cx);
+        let panel = v_flex()
             .id("launch-panel")
             .flex_none()
             .w(px(340.))
@@ -521,112 +827,240 @@ impl Shell {
             .border_color(theme.border)
             .px_5()
             .py_5()
-            .gap_5()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .when_some(entry.as_ref(), |this, e| {
-                        this.child(game_tile(&e.name, 44., cx))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_lg()
-                            .font_semibold()
-                            .truncate()
-                            .child(title),
+            .gap_5();
+
+        match entry {
+            Some(entry) => {
+                let (source_tag, source_text) = match entry.source {
+                    Source::Steam { appid } => (
+                        Tag::secondary().small().child("Steam"),
+                        format!("Steam, AppID {appid}"),
                     ),
-            )
-            .child(
-                v_flex().gap_1().child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .text_xs()
-                        .text_color(plan_color)
-                        .child(Icon::new(plan_icon).xsmall().mt(px(2.)))
-                        .child(div().flex_1().min_w_0().child(plan_text)),
-                ),
-            )
-            .child(
-                field(tr("Executable", "Plik gry"), &theme).child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.path_input)))
-                        .child(
-                            Button::new("browse")
-                                .outline()
-                                .icon(IconName::FolderOpen)
-                                .tooltip(tr("Browse...", "Przeglądaj..."))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.browse(window, cx);
-                                })),
-                        ),
-                ),
-            )
-            .child(field(tr("Arguments", "Argumenty"), &theme).child(Input::new(&self.args_input)))
-            .child(
-                field(tr("Guest controller", "Kontroler dla gości"), &theme)
-                    .child(self.controller_segments("launch-controller", cx))
-                    .when_some(auto_caption, |this, caption| {
-                        this.child(muted_text(caption, cx).text_xs())
-                    }),
-            )
-            .child(
-                v_flex()
+                    Source::Custom => (
+                        Tag::secondary().small().child(tr("Other", "Inne")),
+                        tr("Added by path", "Dodana przez ścieżkę").to_string(),
+                    ),
+                };
+                let last_played = entry.last_played.as_ref().map_or_else(
+                    || tr("Never from this app", "Jeszcze nie z tej aplikacji").to_string(),
+                    |when| format!("{when} UTC"),
+                );
+                let details = v_flex()
                     .gap_2()
-                    .child(
-                        Button::new("launch")
-                            .success()
-                            .large()
-                            .w_full()
-                            .icon(IconName::Play)
-                            .label(tr(
-                                "Launch with Remote Play Together",
-                                "Uruchom z Remote Play Together",
-                            ))
-                            .disabled(!has_selected || session_active)
-                            .on_click(cx.listener(|this, _, _, cx| this.launch_from_inputs(cx))),
-                    )
-                    .when(
-                        self.steam_found && !self.steam_running && !session_active,
-                        |this| {
-                            this.child(div().text_xs().text_color(theme.warning).child(tr(
-                                "Steam is not running. Start it and sign in first.",
-                                "Steam nie działa. Najpierw uruchom go i zaloguj się.",
-                            )))
-                        },
-                    )
-                    .when(session_active, |this| {
-                        this.child(
-                            muted_text(
-                                tr(
-                                    "A session is running. End it to launch another game.",
-                                    "Sesja trwa. Zakończ ją, aby uruchomić kolejną grę.",
-                                ),
-                                cx,
-                            )
-                            .text_xs(),
-                        )
-                    }),
-            )
-            .child(
-                Button::new("shortcut")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Monitor)
-                    .label(tr("Create desktop shortcut", "Utwórz skrót na pulpicie"))
-                    .tooltip(tr(
-                        "Double-clicking the shortcut launches this game and opens a session.",
-                        "Dwuklik w skrót uruchamia tę grę i od razu otwiera sesję.",
+                    .child(detail_row(tr("Source", "Źródło"), source_text, &theme))
+                    .child(detail_row(
+                        tr("Last played", "Ostatnio grana"),
+                        last_played,
+                        &theme,
                     ))
-                    .disabled(!has_selected)
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr("Executable", "Plik gry")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .child(mono(entry.path.display().to_string(), cx)),
+                            ),
+                    );
+
+                panel
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .items_start()
+                            .child(cover(&entry, 104., cx))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(
+                                        div().text_lg().font_semibold().child(entry.name.clone()),
+                                    )
+                                    .child(h_flex().child(source_tag)),
+                            ),
+                    )
+                    .child(launch)
+                    .children(invites)
+                    .child(plan)
+                    .child(details)
+                    .child(arguments)
+                    .child(controller)
+                    .child(shortcut)
+            }
+            None => {
+                let title = if has_selected {
+                    path.file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    tr("Launch a game", "Uruchom grę").to_string()
+                };
+                panel
+                    .child(div().text_lg().font_semibold().truncate().child(title))
+                    .child(plan)
+                    .children(invites)
+                    .child(
+                        field(tr("Executable", "Plik gry"), &theme).child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().child(Input::new(&self.path_input)))
+                                .child(
+                                    Button::new("browse")
+                                        .outline()
+                                        .icon(IconName::FolderOpen)
+                                        .tooltip(tr("Browse...", "Przeglądaj..."))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.browse(window, cx);
+                                        })),
+                                ),
+                        ),
+                    )
+                    .child(arguments)
+                    .child(controller)
+                    .child(launch)
+                    .child(shortcut)
+            }
+        }
+    }
+
+    /// Steam friends to invite into the running session, and Steam's own invite window.
+    /// `None` until the session is ready.
+    fn render_invites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = self
+            .session
+            .as_ref()
+            .filter(|s| s.view.ready && !s.view.finished)?;
+        let theme = cx.theme();
+        let query = self.friend_search.read(cx).value().trim().to_lowercase();
+        let shown: Vec<&Friend> = self
+            .friends
+            .iter()
+            .filter(|f| query.is_empty() || f.name.to_lowercase().contains(&query))
+            .collect();
+
+        let rows = shown.iter().enumerate().map(|(ix, friend)| {
+            let invited = session.view.invited.contains(&friend.steam);
+            let steam = friend.steam;
+            h_flex()
+                .gap_2()
+                .py_1()
+                .child(avatar(friend, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .truncate()
+                        .child(friend.name.clone()),
+                )
+                .child(
+                    if invited {
+                        Button::new(("invited", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Check)
+                            .label(tr("Invited", "Zaproszony"))
+                            .tooltip(tr("Invite again", "Zaproś ponownie"))
+                    } else {
+                        Button::new(("invite", ix))
+                            .outline()
+                            .xsmall()
+                            .icon(IconName::Send)
+                            .label(tr("Invite", "Zaproś"))
+                    }
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.create_shortcut(&shortcut_path);
+                        if let Some(s) = this.session.as_mut() {
+                            s.launch.send(HostCommand::Invite(steam));
+                            s.view.status =
+                                tr("Sending the invite...", "Wysyłanie zaproszenia...").into();
+                        }
                         cx.notify();
                     })),
+                )
+        });
+
+        let list = if self.friends.is_empty() {
+            muted_text(
+                tr(
+                    "No Steam friends found on this computer. Use Steam's invite window or the guest link below.",
+                    "Nie znaleziono znajomych ze Steam na tym komputerze. Użyj okna zaproszeń Steam albo linku poniżej.",
+                ),
+                cx,
             )
+            .text_xs()
+            .into_any_element()
+        } else {
+            v_flex()
+                .gap_2()
+                .when(self.friends.len() > 6, |this| {
+                    this.child(
+                        Input::new(&self.friend_search)
+                            .small()
+                            .cleanable(true)
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .id("friend-list")
+                        .max_h(px(232.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .into_any_element()
+        };
+
+        Some(
+            v_flex()
+                .gap_2()
+                .p_3()
+                .rounded(theme.radius * 2.)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Icon::new(IconName::Users).small())
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .font_medium()
+                                .child(tr("Invite Steam friends", "Zaproś znajomych ze Steam")),
+                        )
+                        .child(
+                            Button::new("steam-invite-ui")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ExternalLink)
+                                .label(tr("Steam window", "Okno Steam"))
+                                .tooltip(tr(
+                                    "Open Steam's own Remote Play Together invite window over the game",
+                                    "Otwórz okno zaproszeń Remote Play Together ze Steam nad grą",
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(s) = this.session.as_mut() {
+                                        s.launch.send(HostCommand::ShowInviteUi);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(list)
+                .into_any_element(),
+        )
     }
 
     /// Segmented Auto / On / Off control bound to the guest controller setting; saves on change.

@@ -21,7 +21,10 @@ icon_assets!(
         Clipboard,
         Download,
         Trash,
-        FolderSearch
+        FolderSearch,
+        LayoutGrid,
+        List,
+        Send
     ]
 );
 

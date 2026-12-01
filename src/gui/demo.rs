@@ -5,7 +5,7 @@ use crate::config::{RecentGame, format_utc};
 use crate::i18n::tr;
 use crate::runner::{ActiveLaunch, LaunchPlan};
 use crate::session::HostEvent;
-use crate::steam::SteamApp;
+use crate::steam::{Friend, STEAM_ID_BASE, SteamApp};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -140,6 +140,19 @@ pub fn unplayed_others() -> Vec<RecentGame> {
         .collect()
 }
 
+/// Made-up Steam friends for the invite list, without cached avatars.
+pub fn friends() -> Vec<Friend> {
+    ["Bartek", "Igor", "Marta", "Ola", "Szymon", "Zosia"]
+        .iter()
+        .zip(100..)
+        .map(|(name, id)| Friend {
+            steam: STEAM_ID_BASE + id,
+            name: (*name).into(),
+            avatar: None,
+        })
+        .collect()
+}
+
 fn link(n: u32) -> String {
     format!("https://s.team/remoteplay/connect/demo-{n}")
 }
@@ -238,6 +251,21 @@ mod tests {
         assert_eq!(names, RECENT.map(|(n, _)| n));
         assert_eq!(entries[0].source, Source::Steam { appid: 3_100_030 });
         assert_eq!(entries[0].last_played.as_deref(), Some("2027-01-15 06:00"));
+    }
+
+    #[test]
+    fn demo_friends_are_named_with_distinct_steam_ids() {
+        let friends = friends();
+        assert!(friends.len() > 3);
+        let mut ids: Vec<u64> = friends.iter().map(|f| f.steam).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), friends.len());
+        assert!(
+            friends
+                .iter()
+                .all(|f| f.steam > STEAM_ID_BASE && !f.name.is_empty())
+        );
     }
 
     #[test]
