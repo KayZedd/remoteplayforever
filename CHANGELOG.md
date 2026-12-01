@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.
 - "New version available" banner from a single anonymous GitHub releases lookup on start; switch in Settings.
@@ -15,6 +16,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - CI: `cargo deny` audit and release-script tests. Release workflow signs the installer and the portable exe with SignPath when `SIGNPATH_ORGANIZATION_ID` is configured.
 
 ### Changed
+- The window toolkit moved from egui to GPUI (gpui-kit); the build needs Rust 1.100, pinned in `rust-toolchain.toml`.
 - Release builds use thin LTO, one codegen unit and stripped symbols (smaller exe).
 - `launch.log` rotates at 1 MB (previous log kept as `launch.log.old`).
 - A guest appearing twice in the session card is listed once.

@@ -1,0 +1,362 @@
+//! The settings page and the parsing of its number fields.
+
+use super::{Shell, mono, muted_text};
+use crate::config::Config;
+use crate::i18n::{Language, tr};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::input::{Input, NumberInput};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+pub const MAX_BITRATE_MBPS: u32 = 250;
+
+/// Bitrate field text as Mbps, clamped to the supported range; `None` for non-numbers.
+pub fn parse_bitrate(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    text.parse::<u64>()
+        .ok()
+        .map(|v| v.min(MAX_BITRATE_MBPS as u64) as u32)
+}
+
+/// Port field text as a nonzero port; `None` when empty, zero or out of range.
+pub fn parse_port(text: &str) -> Option<u16> {
+    text.trim().parse::<u16>().ok().filter(|p| *p != 0)
+}
+
+/// Digits only, so the number fields reject letters as they are typed.
+pub fn digits_only(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_digit())
+}
+
+fn section(title: &'static str, cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .max_w(px(720.))
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .px_5()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.border)
+                .text_sm()
+                .font_semibold()
+                .child(title),
+        )
+}
+
+/// A setting row: label and help text on the left, control on the right.
+fn row(
+    label: &'static str,
+    help: Option<&'static str>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .gap_6()
+        .px_5()
+        .py_3()
+        .justify_between()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().child(label))
+                .when_some(help, |this, help| {
+                    this.child(muted_text(help, cx).text_xs())
+                }),
+        )
+        .child(div().flex_none().child(control))
+}
+
+impl Shell {
+    pub(super) fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let config = &self.config;
+        let language = config.language;
+
+        let languages = ButtonGroup::new("language")
+            .outline()
+            .small()
+            .children(Language::ALL.iter().enumerate().map(|(ix, l)| {
+                Button::new(("language", ix))
+                    .label(l.native_name())
+                    .selected(*l == language)
+            }))
+            .on_click(cx.listener(|this, picked: &Vec<usize>, window, cx| {
+                if let Some(ix) = picked.first() {
+                    this.config.language = Language::ALL[*ix];
+                    this.save_config();
+                    this.refresh_placeholders(window, cx);
+                    cx.notify();
+                }
+            }));
+
+        let switch = |id: &'static str, on: bool, set: fn(&mut Config, bool)| {
+            Switch::new(id)
+                .checked(on)
+                .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                    set(&mut this.config, *on);
+                    this.save_config();
+                    cx.notify();
+                }))
+        };
+
+        let motion_error = config.forward_motion
+            && crate::motion::endpoint(&config.motion_ip, config.motion_port).is_err();
+
+        v_flex()
+            .id("settings")
+            .size_full()
+            .overflow_y_scroll()
+            .px_8()
+            .py_6()
+            .gap_6()
+            .child(super::page_title(
+                tr("Settings", "Ustawienia"),
+                tr(
+                    "Saved as you change them.",
+                    "Zapisywane od razu po zmianie.",
+                ),
+                cx,
+            ))
+            .child(
+                section(tr("Streaming", "Strumieniowanie"), cx)
+                    .child(row(
+                        tr("Host bitrate per guest", "Bitrate hosta na gościa"),
+                        Some(tr(
+                            "Applies during the session. 0 uses your current Steam setting.",
+                            "Obowiązuje podczas sesji. 0 używa bieżącego ustawienia Steam.",
+                        )),
+                        div().w(px(150.)).child(
+                            NumberInput::new(&self.bitrate_input)
+                                .small()
+                                .suffix(muted_text("Mbps", cx).text_xs()),
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        v_flex()
+                            .px_5()
+                            .py_3()
+                            .gap_1()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(div().text_sm().child(tr(
+                                "Each guest sets their codec preference on their own Steam device.",
+                                "Każdy gość wybiera preferowany kodek na swoim urządzeniu w Steam.",
+                            )))
+                            .child(
+                                div()
+                                    .id("codec-help")
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr(
+                                        "Steam > Settings > Remote Play > Advanced Client Options > HEVC Video (hover for help)",
+                                        "Steam > Ustawienia > Remote Play > Zaawansowane opcje klienta > HEVC Video (najedź po wskazówki)",
+                                    ))
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tr(
+                                            "Enable HEVC Video to allow HEVC/H.265. For H.264, disable HEVC and any other optional codecs shown (AV1 or Pyrowave). Steam Link labels may vary.",
+                                            "Włącz HEVC Video, aby zezwolić na HEVC/H.265. Dla H.264 wyłącz HEVC i inne widoczne opcjonalne kodeki (AV1 lub Pyrowave). Nazwy w Steam Link mogą się różnić.",
+                                        ))
+                                        .build(window, cx)
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                section(tr("Interface", "Interfejs"), cx)
+                    .child(row(tr("Language", "Język"), None, languages, cx))
+                    .child(row(
+                        tr(
+                            "Copy each new guest link to the clipboard",
+                            "Kopiuj każdy nowy link dla gościa do schowka",
+                        ),
+                        None,
+                        switch("copy-link", config.copy_link_automatically, |c, v| {
+                            c.copy_link_automatically = v
+                        }),
+                        cx,
+                    ))
+                    .child(row(
+                        tr(
+                            "Check GitHub for a new version on start",
+                            "Przy starcie sprawdzaj na GitHubie, czy jest nowa wersja",
+                        ),
+                        Some(tr(
+                            "One anonymous request to github.com. Nothing about you or your games is sent.",
+                            "Jedno anonimowe zapytanie do github.com. Nic o Tobie ani Twoich grach nie jest wysyłane.",
+                        )),
+                        switch("check-updates", config.check_for_updates, |c, v| {
+                            c.check_for_updates = v
+                        }),
+                        cx,
+                    )),
+            )
+            .child(
+                section(tr("Guests", "Goście"), cx)
+                    .child(
+                        div().px_5().pt_3().child(
+                            muted_text(
+                                tr(
+                                    "What guests may use when they join. You can still change it live during a session.",
+                                    "Z czego goście mogą korzystać po dołączeniu. W trakcie sesji nadal możesz to zmieniać na żywo.",
+                                ),
+                                cx,
+                            )
+                            .text_xs(),
+                        ),
+                    )
+                    .child(row(
+                        tr("Keyboard", "Klawiatura"),
+                        None,
+                        switch("guest-keyboard", config.guest_keyboard, |c, v| c.guest_keyboard = v),
+                        cx,
+                    ))
+                    .child(row(
+                        tr("Mouse", "Mysz"),
+                        None,
+                        switch("guest-mouse", config.guest_mouse, |c, v| c.guest_mouse = v),
+                        cx,
+                    ))
+                    .child(row(
+                        tr("Controller", "Kontroler"),
+                        Some(tr(
+                            "Automatic turns it on for games that support controllers.",
+                            "Automatycznie włącza go w grach obsługujących pady.",
+                        )),
+                        self.controller_segments("settings-controller", cx),
+                        cx,
+                    ))
+                    .child(row(
+                        tr(
+                            "Forward guest motion (Cemuhook UDP)",
+                            "Przekazuj ruch kontrolerów gości (Cemuhook UDP)",
+                        ),
+                        Some(tr("Applies to the next session.", "Od następnej sesji.")),
+                        switch("forward-motion", config.forward_motion, |c, v| c.forward_motion = v),
+                        cx,
+                    ))
+                    .when(config.forward_motion, |this| {
+                        this.child(
+                            v_flex()
+                                .px_5()
+                                .pb_3()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .gap_3()
+                                        .child(muted_text(tr("Local IP", "Lokalny IP"), cx).text_xs())
+                                        .child(div().w(px(150.)).child(Input::new(&self.motion_ip_input).small()))
+                                        .child(muted_text("Port", cx).text_xs())
+                                        .child(div().w(px(100.)).child(Input::new(&self.motion_port_input).small())),
+                                )
+                                .when(motion_error, |this| {
+                                    this.child(div().text_xs().text_color(theme.danger).child(tr(
+                                        "Enter a loopback IPv4 address (127.x.x.x) and a nonzero port.",
+                                        "Podaj lokalny adres IPv4 (127.x.x.x) i niezerowy port.",
+                                    )))
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                section(tr("Data", "Dane"), cx)
+                    .child(
+                        h_flex()
+                            .px_5()
+                            .py_3()
+                            .gap_2()
+                            .child(
+                                Button::new("clear-recent")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .label(tr("Clear recent games", "Wyczyść ostatnio uruchamiane"))
+                                    .disabled(self.config.recent_games.is_empty())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.recent_games.clear();
+                                        this.save_config();
+                                        this.refresh_entries();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("open-log")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::FolderOpen)
+                                    .label(tr("Open log folder", "Otwórz folder z logiem"))
+                                    .on_click(|_, _, _| {
+                                        if let Some(dir) = crate::runner::get_log_path().parent() {
+                                            let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                                        }
+                                    }),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .px_5()
+                            .pb_3()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(path_line(tr("Settings file", "Plik ustawień"), Config::config_path().display().to_string(), cx))
+                            .child(path_line(
+                                tr("Session log", "Log sesji"),
+                                crate::runner::get_log_path().display().to_string(),
+                                cx,
+                            )),
+                    ),
+            )
+    }
+}
+
+fn path_line(label: &'static str, path: String, cx: &App) -> Div {
+    h_flex()
+        .gap_2()
+        .child(div().flex_none().child(format!("{label}:")))
+        .child(div().min_w_0().truncate().child(mono(path, cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // The window toolkit's glob export carries its own `test` macro; keep the standard one.
+    use std::prelude::v1::test;
+
+    #[test]
+    fn bitrate_is_clamped_and_empty_means_steam_default() {
+        assert_eq!(parse_bitrate(""), Some(0));
+        assert_eq!(parse_bitrate(" 40 "), Some(40));
+        assert_eq!(parse_bitrate("999999999999"), Some(MAX_BITRATE_MBPS));
+        assert_eq!(parse_bitrate("4o"), None);
+        assert_eq!(parse_bitrate("-1"), None);
+    }
+
+    #[test]
+    fn port_must_be_nonzero_and_fit_u16() {
+        assert_eq!(parse_port("26760"), Some(26760));
+        assert_eq!(parse_port("0"), None);
+        assert_eq!(parse_port("65536"), None);
+        assert_eq!(parse_port(""), None);
+    }
+
+    #[test]
+    fn number_fields_accept_digits_only() {
+        assert!(digits_only("") && digits_only("250"));
+        assert!(!digits_only("2.5") && !digits_only("-1") && !digits_only("a"));
+    }
+}

@@ -43,15 +43,15 @@ Anything that starts from an `.exe` can be launched. Titles people actually play
 
 1. Start **Steam** and sign in.
 2. [Install](https://github.com/KayZedd/remoteplayforever/releases/latest) and run **RemotePlayForever**. Prefer no install? Grab `remoteplayforever-X.Y.Z-portable.exe` from the same page and run it from anywhere (no Start menu shortcut or right-click entry).
-3. On the **Launch** tab pick the game's `.exe` (or pick a title on the **Steam games** tab) and press **Launch with Remote Play Together**.
+3. In the **Library** pick a game (installed Steam games and recently launched games are listed, with search and filters) or browse to any `.exe`, then press **Launch with Remote Play Together**.
 4. A few seconds later the **guest link** is on your clipboard. Send it to a friend.
 5. Close the game or press **End session** to disconnect the guests.
 
-The session card shows the link, an **Another guest** button (one link is for one person) and live switches for the guests' keyboard, mouse and controller.
+The session dock at the bottom of the window shows the link, an **Another guest** button (one link is for one person) and live switches for the guests' keyboard, mouse and controller.
 
 You can also drag the game's `.exe` onto the window, or press Enter in the path field.
 
-Language (follows Windows on first start), default guest permissions, clipboard behaviour and the update check are on the **Settings** tab. The update check is one anonymous request to github.com on start and can be switched off.
+Language (follows Windows on first start), default guest permissions, clipboard behaviour and the update check are on the **Settings** page. The window follows the Windows light or dark mode. The update check is one anonymous request to github.com on start and can be switched off.
 
 Under **Settings > Streaming**, set the host bitrate per guest. The default **0** keeps Steam's current setting. RPF applies a positive limit before invites and restores the previous saved Steam value at session end. If the helper is interrupted, RPF retries restoration the next time you host. Each guest sets their codec preference on their own device under **Steam > Settings > Remote Play > Advanced Client Options**.
 
@@ -176,7 +176,7 @@ Method names resolve on their own, but **arguments** can change (`BCreateRemoteP
 
 ## Building
 
-Rust 1.85+ (edition 2024):
+Rust 1.100 (pinned in `rust-toolchain.toml`, edition 2024):
 
 ```bash
 git clone https://github.com/KayZedd/remoteplayforever.git
@@ -196,7 +196,7 @@ Layout:
 | [src/session.rs](src/session.rs) | Line protocol between the app and the session host |
 | [src/runner.rs](src/runner.rs) | Launch plan and the game + session lifecycle |
 | [src/update.rs](src/update.rs) | "New version" lookup against GitHub releases |
-| [src/gui.rs](src/gui.rs), [src/ui.rs](src/ui.rs) | Window and console interfaces |
+| [src/gui/](src/gui/), [src/ui.rs](src/ui.rs) | Window (library, guide, settings, session dock) and console interfaces |
 | [src/i18n.rs](src/i18n.rs) | Interface language |
 
 ### CI and releases

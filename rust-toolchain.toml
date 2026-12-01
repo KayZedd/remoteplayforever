@@ -1,0 +1,5 @@
+# The window toolkit's proc macros need a newer compiler than older stable releases.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc"]

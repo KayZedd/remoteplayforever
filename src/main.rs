@@ -237,5 +237,5 @@ fn run_app(cli: Cli, config: &mut config::Config) -> Result<()> {
     }
 
     let autostart = cli.run.map(|target| (target, cli.args));
-    gui::RemotePlayApp::run(autostart).map_err(|e| anyhow::anyhow!("{e}"))
+    gui::run(autostart)
 }

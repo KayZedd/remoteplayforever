@@ -1,0 +1,788 @@
+//! The window: a sidebar, the library with its launch panel, the guide, settings, and the session dock.
+
+mod guide;
+mod icons;
+mod library;
+mod session;
+mod settings;
+mod theme;
+
+pub use guide::guide_steps;
+
+use crate::config::Config;
+use crate::i18n::tr;
+use crate::runner::start_launch;
+use crate::steam::{SteamApp, SteamInstallation};
+use crate::update::UpdateInfo;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
+};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use library::{Entry, Filter};
+use session::{ActiveSession, SessionView};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+/// How often a running session's events are read.
+const SESSION_POLL: Duration = Duration::from_millis(250);
+/// The Steam status is re-read every this many session polls (2 s).
+const STEAM_STATUS_TICKS: u32 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Library,
+    Guide,
+    Settings,
+}
+
+/// First dropped file that is a Windows executable.
+fn dropped_executable(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    paths
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+}
+
+/// Open the window; `autostart` is a game to launch right away (`--run`, shortcuts, drag & drop).
+pub fn run(autostart: Option<(PathBuf, Vec<String>)>) -> anyhow::Result<()> {
+    let failure: Rc<RefCell<Option<anyhow::Error>>> = Rc::default();
+    let failure_slot = failure.clone();
+    gpui_kit::application()
+        .with_assets(icons::AppAssets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1120.), px(740.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(900.), px(560.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("RemotePlayForever".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("RemotePlayForever".into()),
+                ..Default::default()
+            };
+            if let Err(e) = gpui_kit::open_window(options, cx, |window, cx| {
+                theme::install(window, cx);
+                cx.new(|cx| Shell::new(autostart, window, cx))
+            }) {
+                *failure_slot.borrow_mut() = Some(e);
+                cx.quit();
+            }
+        });
+    match failure.take() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+pub struct Shell {
+    config: Config,
+    steam_found: bool,
+    steam_apps: Vec<SteamApp>,
+    entries: Vec<Entry>,
+    page: Page,
+    filter: Filter,
+    path_input: Entity<InputState>,
+    args_input: Entity<InputState>,
+    search_input: Entity<InputState>,
+    bitrate_input: Entity<InputState>,
+    motion_ip_input: Entity<InputState>,
+    motion_port_input: Entity<InputState>,
+    /// A message under the page header: (text, is_error).
+    notice: Option<(String, bool)>,
+    session: Option<ActiveSession>,
+    controller_tip_open: bool,
+    steam_running: bool,
+    update_rx: Option<Receiver<UpdateInfo>>,
+    update: Option<UpdateInfo>,
+    _subscriptions: Vec<Subscription>,
+    _poll: Task<()>,
+}
+
+impl Shell {
+    fn new(
+        autostart: Option<(PathBuf, Vec<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let config = Config::load();
+        let steam_inst = SteamInstallation::detect().ok();
+        let steam_apps = steam_inst
+            .as_ref()
+            .map(|s| s.get_installed_apps())
+            .unwrap_or_default();
+        let update_rx = config
+            .check_for_updates
+            .then(crate::update::check_in_background);
+
+        let initial_path = autostart
+            .as_ref()
+            .map(|(path, _)| path.display().to_string())
+            .or_else(|| {
+                config
+                    .recent_games
+                    .iter()
+                    .find(|g| g.path.is_file())
+                    .map(|g| g.path.display().to_string())
+            })
+            .unwrap_or_default();
+        let initial_args = autostart
+            .as_ref()
+            .map(|(_, args)| args.join(" "))
+            .unwrap_or_default();
+
+        let path_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_path));
+        let args_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_args));
+        let search_input = cx.new(|cx| InputState::new(window, cx));
+        let bitrate = config.stream_bitrate_mbps.to_string();
+        let bitrate_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(bitrate)
+                .validate(|text, _| settings::digits_only(text))
+                .step(1.)
+        });
+        let motion_ip = config.motion_ip.clone();
+        let motion_ip_input = cx.new(|cx| InputState::new(window, cx).default_value(motion_ip));
+        let port = config.motion_port.to_string();
+        let motion_port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(port)
+                .validate(|text, _| settings::digits_only(text) && text.len() <= 5)
+        });
+
+        let subscriptions =
+            vec![
+                cx.observe_window_appearance(window, |_, window, cx| theme::sync(window, cx)),
+                cx.subscribe_in(&path_input, window, |this, _, event: &InputEvent, _, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } => this.launch_from_inputs(cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }
+                }),
+                cx.subscribe_in(&search_input, window, |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+                cx.subscribe_in(
+                    &bitrate_input,
+                    window,
+                    |this, state, event: &InputEvent, window, cx| {
+                        if !matches!(event, InputEvent::Change | InputEvent::Blur) {
+                            return;
+                        }
+                        let text = state.read(cx).value().to_string();
+                        let Some(mbps) = settings::parse_bitrate(&text) else {
+                            return;
+                        };
+                        if mbps.to_string() != text.trim()
+                            && (matches!(event, InputEvent::Blur) || !text.trim().is_empty())
+                        {
+                            state.update(cx, |s, cx| s.set_value(mbps.to_string(), window, cx));
+                        }
+                        if this.config.stream_bitrate_mbps != mbps {
+                            this.config.stream_bitrate_mbps = mbps;
+                            this.save_config();
+                        }
+                    },
+                ),
+                cx.subscribe_in(
+                    &motion_ip_input,
+                    window,
+                    |this, state, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.config.motion_ip = state.read(cx).value().trim().to_string();
+                            this.save_config();
+                            cx.notify();
+                        }
+                    },
+                ),
+                cx.subscribe_in(
+                    &motion_port_input,
+                    window,
+                    |this, state, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            // An invalid port is stored as 0 so the endpoint check flags it.
+                            this.config.motion_port =
+                                settings::parse_port(&state.read(cx).value()).unwrap_or(0);
+                            this.save_config();
+                            cx.notify();
+                        }
+                    },
+                ),
+            ];
+
+        let poll = cx.spawn(async move |this, cx| {
+            let mut tick: u32 = 0;
+            loop {
+                cx.background_executor().timer(SESSION_POLL).await;
+                tick = tick.wrapping_add(1);
+                let alive = this.update(cx, |this, cx| this.tick(tick, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut shell = Self {
+            config,
+            steam_found: steam_inst.is_some(),
+            steam_apps,
+            entries: Vec::new(),
+            page: Page::Library,
+            filter: Filter::All,
+            path_input,
+            args_input,
+            search_input,
+            bitrate_input,
+            motion_ip_input,
+            motion_port_input,
+            notice: None,
+            session: None,
+            controller_tip_open: false,
+            steam_running: crate::steam::active_user() != 0,
+            update_rx,
+            update: None,
+            _subscriptions: subscriptions,
+            _poll: poll,
+        };
+        shell.refresh_entries();
+        shell.refresh_placeholders(window, cx);
+        if autostart.is_some() {
+            shell.launch_from_inputs(cx);
+        }
+        shell
+    }
+
+    /// Session events, the Steam status and the update lookup, read on a timer.
+    fn tick(&mut self, tick: u32, cx: &mut Context<Self>) {
+        let mut changed = self.poll_session(cx);
+        if tick.is_multiple_of(STEAM_STATUS_TICKS) {
+            let running = crate::steam::active_user() != 0;
+            changed |= running != self.steam_running;
+            self.steam_running = running;
+        }
+        if let Some(rx) = &self.update_rx
+            && let Ok(info) = rx.try_recv()
+        {
+            self.update = Some(info);
+            self.update_rx = None;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn poll_session(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
+        if session.view.finished {
+            return false;
+        }
+        let (events, finished) = session.launch.poll();
+        let changed = !events.is_empty() || finished;
+        for event in events {
+            if let Some(link) = session
+                .view
+                .apply(event, self.config.copy_link_automatically)
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(link));
+            }
+        }
+        session.view.finished = finished;
+        changed
+    }
+
+    fn session_active(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| !s.view.finished)
+    }
+
+    fn save_config(&mut self) {
+        crate::i18n::set_language(self.config.language);
+        if let Err(e) = self.config.save() {
+            crate::runner::log(&format!("Saving settings failed: {e:#}"));
+        }
+    }
+
+    fn refresh_entries(&mut self) {
+        self.entries =
+            library::build_entries(&self.config.recent_games, &self.steam_apps, |p| p.is_file());
+    }
+
+    /// Placeholders are plain strings, so they are reset when the language changes.
+    fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let texts = [
+            (
+                &self.path_input,
+                tr("Path to the game's .exe", "Ścieżka do pliku .exe gry"),
+            ),
+            (
+                &self.args_input,
+                tr("optional, e.g. -fullscreen", "opcjonalnie, np. -fullscreen"),
+            ),
+            (&self.search_input, tr("Search games...", "Szukaj gry...")),
+            (&self.motion_ip_input, "127.0.0.1"),
+            (&self.motion_port_input, "26760"),
+        ];
+        for (input, text) in texts {
+            input.update(cx, |s, cx| s.set_placeholder(text, window, cx));
+        }
+    }
+
+    /// The cleaned path in the launch panel, when it is not empty.
+    fn selected_path(&self, cx: &App) -> Option<PathBuf> {
+        let text = self.path_input.read(cx).value();
+        (!text.trim().is_empty())
+            .then(|| crate::runner::clean_target_path(Path::new(text.as_ref())))
+    }
+
+    fn select_game(
+        &mut self,
+        path: &Path,
+        args: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = path.display().to_string();
+        self.path_input
+            .update(cx, |s, cx| s.set_value(path, window, cx));
+        let args = args.to_string();
+        self.args_input
+            .update(cx, |s, cx| s.set_value(args, window, cx));
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = rfd::FileDialog::new()
+            .add_filter(
+                tr("Executables (*.exe)", "Pliki wykonywalne (*.exe)"),
+                &["exe"],
+            )
+            .set_title(tr(
+                "Pick the game executable (.exe)",
+                "Wybierz plik wykonywalny gry (.exe)",
+            ))
+            .pick_file();
+        if let Some(path) = picked {
+            self.select_game(&path, "", window, cx);
+        }
+    }
+
+    fn launch_from_inputs(&mut self, cx: &mut Context<Self>) {
+        let path = self.path_input.read(cx).value().to_string();
+        let args = self.args_input.read(cx).value().to_string();
+        if !path.trim().is_empty() {
+            self.launch(&path, &args);
+        }
+        cx.notify();
+    }
+
+    fn launch(&mut self, path_str: &str, args_str: &str) {
+        if self.session_active() {
+            self.notice = Some((
+                tr(
+                    "A session is already running. End it before launching another game.",
+                    "Sesja już trwa. Zakończ ją, zanim uruchomisz kolejną grę.",
+                )
+                .into(),
+                true,
+            ));
+            return;
+        }
+
+        let path = crate::runner::clean_target_path(Path::new(path_str));
+        if !path.exists() {
+            self.notice = Some((
+                format!(
+                    "{}: {path_str}",
+                    tr("File does not exist", "Plik nie istnieje")
+                ),
+                true,
+            ));
+            return;
+        }
+
+        let args: Vec<String> = args_str.split_whitespace().map(|s| s.to_string()).collect();
+        self.config.add_recent(&path, &args);
+        self.refresh_entries();
+        let inputs = self.config.guest_inputs(&path);
+
+        match start_launch(&path, &args, inputs) {
+            Ok(launch) => {
+                self.notice = None;
+                self.controller_tip_open = false;
+                self.session = Some(ActiveSession {
+                    launch,
+                    view: SessionView {
+                        motion: self.config.forward_motion,
+                        status: tr("Starting...", "Uruchamianie...").into(),
+                        ..SessionView::default()
+                    },
+                    keyboard: inputs.keyboard,
+                    mouse: inputs.mouse,
+                    controller: inputs.controller,
+                });
+            }
+            Err(e) => {
+                self.notice = Some((
+                    format!("{}: {e:#}", tr("Launch failed", "Błąd uruchamiania")),
+                    true,
+                ));
+            }
+        }
+    }
+
+    fn create_shortcut(&mut self, path: &Path) {
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Game");
+        self.notice = Some(
+            match crate::installer::create_desktop_shortcut(name, path) {
+                Ok(p) => (
+                    format!(
+                        "{}: {}",
+                        tr("Shortcut created", "Utworzono skrót"),
+                        p.display()
+                    ),
+                    false,
+                ),
+                Err(e) => (format!("{e:#}"), true),
+            },
+        );
+    }
+
+    /// Dropping a game's .exe on the window selects it in the launch panel.
+    fn handle_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        match dropped_executable(paths.paths().iter().cloned()) {
+            Some(path) => {
+                self.page = Page::Library;
+                self.select_game(&path, "", window, cx);
+            }
+            None => {
+                self.notice = Some((
+                    tr(
+                        "Only .exe files can be launched. Drop the game's executable.",
+                        "Można uruchomić tylko pliki .exe. Upuść plik wykonywalny gry.",
+                    )
+                    .into(),
+                    true,
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let (dot, steam_text) = if !self.steam_found {
+            (theme.danger, tr("Steam not found", "Nie wykryto Steam"))
+        } else if self.steam_running {
+            (theme.success, tr("Steam is running", "Steam działa"))
+        } else {
+            (
+                theme.warning,
+                tr("Steam is not running", "Steam nie działa"),
+            )
+        };
+
+        let item = |page: Page, label: &'static str, icon: IconName, cx: &Context<Self>| {
+            SidebarMenuItem::new(label)
+                .icon(icon)
+                .active(self.page == page)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        };
+
+        Sidebar::new("nav")
+            .w(px(220.))
+            .header(
+                SidebarHeader::new().child(
+                    h_flex()
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size_8()
+                                .rounded(theme.radius)
+                                .bg(theme.sidebar_primary)
+                                .text_color(theme.sidebar_primary_foreground)
+                                .child(Icon::new(IconName::Gamepad2).small()),
+                        )
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().text_sm().font_semibold().child("RemotePlayForever"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                                ),
+                        ),
+                ),
+            )
+            .child(SidebarMenu::new().children([
+                item(
+                    Page::Library,
+                    tr("Library", "Biblioteka"),
+                    IconName::Library,
+                    cx,
+                ),
+                item(Page::Guide, tr("Guide", "Poradnik"), IconName::BookOpen, cx),
+                item(
+                    Page::Settings,
+                    tr("Settings", "Ustawienia"),
+                    IconName::Settings,
+                    cx,
+                ),
+            ]))
+            .footer(
+                SidebarFooter::new().child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_xs()
+                                .child(div().size_2().flex_none().rounded_full().bg(dot))
+                                .child(steam_text),
+                        )
+                        .when(self.steam_found && !self.steam_running, |this| {
+                            this.child(
+                                Button::new("start-steam")
+                                    .outline()
+                                    .xsmall()
+                                    .w_full()
+                                    .label(tr("Start Steam", "Uruchom Steam"))
+                                    .on_click(|_, _, _| {
+                                        let _ = std::process::Command::new("explorer")
+                                            .arg("steam://open/main")
+                                            .spawn();
+                                    }),
+                            )
+                        }),
+                ),
+            )
+    }
+
+    /// Update notice, Steam warning and the last action's message, above the page.
+    fn render_banners(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut banners = Vec::new();
+        if let Some(update) = self.update.clone() {
+            let url = update.url.clone();
+            let theme = cx.theme().clone();
+            banners.push(
+                h_flex()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .bg(theme.info.opacity(0.08))
+                    .text_sm()
+                    .child(Icon::new(IconName::Download).small().text_color(theme.info))
+                    .child(div().flex_1().child(format!(
+                        "{} {}",
+                        tr("New version available:", "Dostępna nowa wersja:"),
+                        update.version
+                    )))
+                    .child(
+                        Button::new("download-update")
+                            .primary()
+                            .small()
+                            .label(tr("Download", "Pobierz"))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .child(
+                        Button::new("hide-update")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .tooltip(tr(
+                                "Hide until the next start",
+                                "Ukryj do następnego uruchomienia",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if self.steam_found && !self.steam_running {
+            banners.push(
+                Alert::warning(
+                    "steam-off",
+                    tr(
+                        "Steam is not running. Remote Play Together needs it signed in.",
+                        "Steam nie działa. Remote Play Together wymaga zalogowanego Steam.",
+                    ),
+                )
+                .banner()
+                .into_any_element(),
+            );
+        }
+        if let Some((text, is_error)) = self.notice.clone() {
+            let alert = if is_error {
+                Alert::error("notice", text)
+            } else {
+                Alert::success("notice", text)
+            };
+            banners.push(
+                alert
+                    .banner()
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        banners
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let page = match self.page {
+            Page::Library => self.render_library(window, cx).into_any_element(),
+            Page::Guide => self.render_guide(cx).into_any_element(),
+            Page::Settings => self.render_settings(cx).into_any_element(),
+        };
+        let banners = self.render_banners(cx);
+        let dock = self.render_session_dock(cx);
+
+        h_flex()
+            .id("shell")
+            .group("shell")
+            .relative()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_drop(paths, window, cx);
+            }))
+            .child(self.render_sidebar(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(banners)
+                    .child(div().flex_1().min_h_0().child(page))
+                    .children(dock),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme.overlay)
+                    .opacity(0.)
+                    .group_drag_over::<ExternalPaths>("shell", |s| s.opacity(1.))
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .gap_3()
+                            .px_10()
+                            .py_8()
+                            .rounded(theme.radius_lg)
+                            .border_2()
+                            .border_dashed()
+                            .border_color(theme.drag_border)
+                            .bg(theme.background)
+                            .child(
+                                Icon::new(IconName::Download)
+                                    .large()
+                                    .text_color(theme.drag_border),
+                            )
+                            .child(
+                                div().text_lg().font_semibold().child(tr(
+                                    "Drop the game's .exe here",
+                                    "Upuść tu plik .exe gry",
+                                )),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// Text in the theme's monospace font.
+fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .child(text.into())
+}
+
+/// Secondary text.
+fn muted_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+fn page_title(title: &'static str, subtitle: &'static str, cx: &App) -> Div {
+    v_flex()
+        .gap_1()
+        .child(div().text_xl().font_semibold().child(title))
+        .child(muted_text(subtitle, cx).text_sm())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // The window toolkit's glob export carries its own `test` macro; keep the standard one.
+    use std::prelude::v1::test;
+
+    fn paths(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn dropped_exe_is_found_case_insensitively() {
+        assert_eq!(
+            dropped_executable(paths(&["notes.txt", r"C:\Games\Game.EXE", "b.exe"])),
+            Some(PathBuf::from(r"C:\Games\Game.EXE"))
+        );
+    }
+
+    #[test]
+    fn dropped_non_executables_are_rejected() {
+        assert_eq!(
+            dropped_executable(paths(&["a.txt", "b.lnk", "noext"])),
+            None
+        );
+        assert_eq!(dropped_executable(paths(&[])), None);
+    }
+}

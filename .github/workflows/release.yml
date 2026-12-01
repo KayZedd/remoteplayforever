@@ -30,7 +30,7 @@ jobs:
             Write-Error "Version mismatch: bump Cargo.toml and installer/installer.iss to $tag"
           }
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
 
       - uses: Swatinem/rust-cache@v2
 

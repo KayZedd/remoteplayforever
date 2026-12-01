@@ -16,7 +16,7 @@ python scripts/test_bump_version.py
 ```
 
 - New text in the window goes through `tr("English", "Polski")`. Both languages are required.
-- Logic goes in small functions with a test; the egui code only calls them.
+- Logic goes in small functions with a test; the window code in `src/gui/` only calls them.
 - Add a line to `CHANGELOG.md` under `[Unreleased]`.
 
 ## Releasing
