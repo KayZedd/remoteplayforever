@@ -27,6 +27,9 @@ windows-sys = { version = "0.59", features = [
 ] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 gpui-kit = "0.12"
+# The toolkit's icons come through rust-embed, which reads them from the crate folder in
+# debug builds unless this is on; a debug exe copied to another machine then shows no icons.
+rust-embed = { version = "8", features = ["debug-embed"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

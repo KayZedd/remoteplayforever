@@ -133,6 +133,63 @@ impl ActiveLaunch {
     pub fn send(&self, cmd: HostCommand) {
         let _ = self.commands.send(cmd);
     }
+
+    /// A launch that starts nothing and plays back `script`, each event after its delay
+    /// (`--demo`). `AddLink` answers with `make_link(n)`; `Stop` ends it with `Stopped`.
+    pub fn scripted(
+        plan: LaunchPlan,
+        game_name: String,
+        script: Vec<(Duration, HostEvent)>,
+        make_link: fn(u32) -> String,
+    ) -> ActiveLaunch {
+        let (event_tx, events) = mpsc::channel();
+        let (commands, command_rx) = mpsc::channel::<HostCommand>();
+        std::thread::spawn(move || {
+            let mut links = 0;
+            // Handles commands until `deadline`; false once the launch should stop.
+            let mut serve = |deadline: Option<Instant>| loop {
+                let cmd = match deadline {
+                    Some(d) => {
+                        match command_rx.recv_timeout(d.saturating_duration_since(Instant::now())) {
+                            Ok(cmd) => cmd,
+                            Err(mpsc::RecvTimeoutError::Timeout) => return true,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                        }
+                    }
+                    None => match command_rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => return false,
+                    },
+                };
+                match cmd {
+                    HostCommand::Stop => return false,
+                    HostCommand::AddLink => {
+                        links += 1;
+                        let _ = event_tx.send(HostEvent::Link(make_link(links)));
+                    }
+                    HostCommand::SetMotion(_) | HostCommand::SetInput(..) => {}
+                }
+            };
+            let mut running = true;
+            for (delay, event) in script {
+                running = serve(Some(Instant::now() + delay));
+                if !running {
+                    break;
+                }
+                let _ = event_tx.send(event);
+            }
+            if running {
+                serve(None);
+            }
+            let _ = event_tx.send(HostEvent::Stopped);
+        });
+        ActiveLaunch {
+            events,
+            commands,
+            plan,
+            game_name,
+        }
+    }
 }
 
 /// Start `target` and open a Remote Play Together session for it.
@@ -439,6 +496,51 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(std::fs::metadata(&old).unwrap().len(), 200);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn link(n: u32) -> String {
+        format!("link-{n}")
+    }
+
+    /// Events until the launch is over, waiting for each one.
+    fn drain(launch: &ActiveLaunch) -> Vec<HostEvent> {
+        std::iter::from_fn(|| launch.wait_event()).collect()
+    }
+
+    #[test]
+    fn scripted_launch_plays_its_events_and_answers_link_requests() {
+        let ms = Duration::from_millis;
+        let launch = ActiveLaunch::scripted(
+            LaunchPlan::External,
+            "Game".into(),
+            vec![
+                (ms(0), HostEvent::Ready),
+                (ms(5), HostEvent::GuestConnected),
+            ],
+            link,
+        );
+        assert!(matches!(launch.wait_event(), Some(HostEvent::Ready)));
+        assert!(matches!(
+            launch.wait_event(),
+            Some(HostEvent::GuestConnected)
+        ));
+        launch.send(HostCommand::AddLink);
+        assert!(matches!(launch.wait_event(), Some(HostEvent::Link(l)) if l == "link-1"));
+        launch.send(HostCommand::Stop);
+        assert!(matches!(drain(&launch)[..], [HostEvent::Stopped]));
+    }
+
+    #[test]
+    fn stopping_a_scripted_launch_skips_the_rest_of_the_script() {
+        let launch = ActiveLaunch::scripted(
+            LaunchPlan::SteamApp { appid: 1 },
+            "Game".into(),
+            vec![(Duration::from_secs(60), HostEvent::Ready)],
+            link,
+        );
+        launch.send(HostCommand::Stop);
+        assert!(matches!(drain(&launch)[..], [HostEvent::Stopped]));
+        assert!(launch.poll().1);
     }
 
     #[test]

@@ -65,7 +65,7 @@ impl Filter {
 }
 
 /// Windows paths compare case-insensitively.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
@@ -124,6 +124,44 @@ pub fn visible<'a>(entries: &'a [Entry], filter: Filter, query: &str) -> Vec<&'a
         .filter(|e| filter.matches(e))
         .filter(|e| query.is_empty() || e.name.to_lowercase().contains(&query))
         .collect()
+}
+
+/// Up to two letters for a game's tile: the first letters of its first two words.
+pub fn initials(name: &str) -> String {
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// A hue in 0..1 for a game's tile; the same name always gets the same hue.
+pub fn tile_hue(name: &str) -> f32 {
+    (crc32fast::hash(name.as_bytes()) % 360) as f32 / 360.
+}
+
+/// A tinted square with the game's initials, `size` pixels wide.
+fn game_tile(name: &str, size: f32, cx: &App) -> Div {
+    let theme = cx.theme();
+    let hue = tile_hue(name);
+    let (bg, fg) = if theme.mode.is_dark() {
+        (hsla(hue, 0.45, 0.24, 1.), hsla(hue, 0.7, 0.82, 1.))
+    } else {
+        (hsla(hue, 0.7, 0.9, 1.), hsla(hue, 0.6, 0.3, 1.))
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(theme.radius)
+        .bg(bg)
+        .text_color(fg)
+        .font_semibold()
+        .when(size >= 40., |d| d.text_base())
+        .when(size < 40., |d| d.text_xs())
+        .child(initials(name))
 }
 
 pub fn count(entries: &[Entry], filter: Filter) -> usize {
@@ -315,21 +353,7 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_game(&path, &args, window, cx);
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size_8()
-                    .rounded(theme.radius)
-                    .bg(theme.muted)
-                    .child(
-                        Icon::new(IconName::Gamepad2)
-                            .small()
-                            .text_color(theme.muted_foreground),
-                    ),
-            )
+            .child(game_tile(&entry.name, 32., cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -405,7 +429,7 @@ impl Shell {
         let path_text = self.path_input.read(cx).value().to_string();
         let path = crate::runner::clean_target_path(Path::new(&path_text));
         let has_path_text = !path_text.trim().is_empty();
-        let has_selected = has_path_text && path.is_file();
+        let has_selected = has_path_text && self.game_exists(&path);
         let session_active = self.session_active();
         let entry = self
             .entries
@@ -427,7 +451,7 @@ impl Shell {
             .unwrap_or_else(|| tr("Launch a game", "Uruchom grę").to_string());
 
         let (plan_color, plan_icon, plan_text): (Hsla, IconName, String) = if has_selected {
-            match LaunchPlan::for_target(&path) {
+            match self.plan_for(&path) {
                 LaunchPlan::SteamApp { appid } => (
                     theme.success,
                     IconName::CircleCheck,
@@ -499,18 +523,31 @@ impl Shell {
             .py_5()
             .gap_5()
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_lg().font_semibold().truncate().child(title))
+                h_flex()
+                    .gap_3()
+                    .when_some(entry.as_ref(), |this, e| {
+                        this.child(game_tile(&e.name, 44., cx))
+                    })
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_start()
-                            .text_xs()
-                            .text_color(plan_color)
-                            .child(Icon::new(plan_icon).xsmall().mt(px(2.)))
-                            .child(div().flex_1().child(plan_text)),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_lg()
+                            .font_semibold()
+                            .truncate()
+                            .child(title),
                     ),
+            )
+            .child(
+                v_flex().gap_1().child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .text_xs()
+                        .text_color(plan_color)
+                        .child(Icon::new(plan_icon).xsmall().mt(px(2.)))
+                        .child(div().flex_1().min_w_0().child(plan_text)),
+                ),
             )
             .child(
                 field(tr("Executable", "Plik gry"), &theme).child(
@@ -722,5 +759,22 @@ mod tests {
         assert_eq!(names(Filter::Custom, ""), ["Custom Racer"]);
         assert_eq!(count(&entries, Filter::Steam), 2);
         assert_eq!(count(&entries, Filter::All), 3);
+    }
+
+    #[test]
+    fn initials_take_the_first_letters_of_two_words() {
+        assert_eq!(initials("Cosmic Couch Kart"), "CC");
+        assert_eq!(initials("RetroArch"), "R");
+        assert_eq!(initials("  sledge-party "), "SP");
+        assert_eq!(initials("łódź Ąbc"), "ŁĄ");
+        assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn tile_hue_is_stable_and_in_range() {
+        let hue = tile_hue("Cosmic Couch Kart");
+        assert_eq!(hue, tile_hue("Cosmic Couch Kart"));
+        assert!((0.0..1.0).contains(&hue));
+        assert_ne!(hue, tile_hue("Fjord Fishers"));
     }
 }

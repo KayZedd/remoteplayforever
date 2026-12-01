@@ -175,7 +175,7 @@ fn dirs_fallback() -> Option<PathBuf> {
     None
 }
 
-fn chrono_now() -> String {
+pub(crate) fn chrono_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -184,7 +184,7 @@ fn chrono_now() -> String {
 }
 
 /// Unix seconds -> "YYYY-MM-DD HH:MM" (UTC), without pulling in a date crate.
-fn format_utc(secs: u64) -> String {
+pub(crate) fn format_utc(secs: u64) -> String {
     let days = (secs / 86400) as i64;
     let rem = secs % 86400;
 

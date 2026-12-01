@@ -41,6 +41,10 @@ struct Cli {
     #[arg(long)]
     list_games: bool,
 
+    /// Open the window with made-up games and play-back sessions; nothing is saved or started
+    #[arg(long)]
+    demo: bool,
+
     #[arg(long, hide = true)]
     motion_worker: Option<String>,
 
@@ -237,5 +241,5 @@ fn run_app(cli: Cli, config: &mut config::Config) -> Result<()> {
     }
 
     let autostart = cli.run.map(|target| (target, cli.args));
-    gui::run(autostart)
+    gui::run(autostart, cli.demo)
 }

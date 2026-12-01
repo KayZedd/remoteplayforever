@@ -1,5 +1,6 @@
 //! The window: a sidebar, the library with its launch panel, the guide, settings, and the session dock.
 
+mod demo;
 mod guide;
 mod icons;
 mod library;
@@ -11,7 +12,7 @@ pub use guide::guide_steps;
 
 use crate::config::Config;
 use crate::i18n::tr;
-use crate::runner::start_launch;
+use crate::runner::{LaunchPlan, start_launch};
 use crate::steam::{SteamApp, SteamInstallation};
 use crate::update::UpdateInfo;
 use gpui_kit::assets::IconName;
@@ -21,6 +22,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -44,6 +46,11 @@ enum Page {
     Settings,
 }
 
+/// Whether a game file is there: on disk, or in the demo library when `demo` is set.
+fn game_exists(demo: Option<&[PathBuf]>, path: &Path) -> bool {
+    demo.is_some_and(|known| known.iter().any(|k| library::same_path(k, path))) || path.is_file()
+}
+
 /// First dropped file that is a Windows executable.
 fn dropped_executable(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     paths
@@ -52,7 +59,8 @@ fn dropped_executable(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBu
 }
 
 /// Open the window; `autostart` is a game to launch right away (`--run`, shortcuts, drag & drop).
-pub fn run(autostart: Option<(PathBuf, Vec<String>)>) -> anyhow::Result<()> {
+/// `demo` fills the library with made-up games and plays back sessions instead of starting them.
+pub fn run(autostart: Option<(PathBuf, Vec<String>)>, demo: bool) -> anyhow::Result<()> {
     let failure: Rc<RefCell<Option<anyhow::Error>>> = Rc::default();
     let failure_slot = failure.clone();
     gpui_kit::application()
@@ -82,7 +90,7 @@ pub fn run(autostart: Option<(PathBuf, Vec<String>)>) -> anyhow::Result<()> {
             };
             if let Err(e) = gpui_kit::open_window(options, cx, |window, cx| {
                 theme::install(window, cx);
-                cx.new(|cx| Shell::new(autostart, window, cx))
+                cx.new(|cx| Shell::new(autostart, demo, window, cx))
             }) {
                 *failure_slot.borrow_mut() = Some(e);
                 cx.quit();
@@ -114,6 +122,8 @@ pub struct Shell {
     steam_running: bool,
     update_rx: Option<Receiver<UpdateInfo>>,
     update: Option<UpdateInfo>,
+    /// `--demo`: the made-up executables, which count as present; nothing is saved or started.
+    demo: Option<Vec<PathBuf>>,
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
 }
@@ -121,18 +131,29 @@ pub struct Shell {
 impl Shell {
     fn new(
         autostart: Option<(PathBuf, Vec<String>)>,
+        demo: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let config = Config::load();
-        let steam_inst = SteamInstallation::detect().ok();
-        let steam_apps = steam_inst
-            .as_ref()
-            .map(|s| s.get_installed_apps())
-            .unwrap_or_default();
-        let update_rx = config
-            .check_for_updates
-            .then(crate::update::check_in_background);
+        let mut config = Config::load();
+        let (steam_found, steam_apps, demo) = if demo {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let (steam, recent) = demo::library(now);
+            config.recent_games = recent;
+            config.recent_games.extend(demo::unplayed_others());
+            (true, steam, Some(demo::paths()))
+        } else {
+            let steam_inst = SteamInstallation::detect().ok();
+            let apps = steam_inst
+                .as_ref()
+                .map(|s| s.get_installed_apps())
+                .unwrap_or_default();
+            (steam_inst.is_some(), apps, None)
+        };
+        let update_rx =
+            (config.check_for_updates && demo.is_none()).then(crate::update::check_in_background);
 
         let initial_path = autostart
             .as_ref()
@@ -141,7 +162,7 @@ impl Shell {
                 config
                     .recent_games
                     .iter()
-                    .find(|g| g.path.is_file())
+                    .find(|g| game_exists(demo.as_deref(), &g.path))
                     .map(|g| g.path.display().to_string())
             })
             .unwrap_or_default();
@@ -246,7 +267,7 @@ impl Shell {
 
         let mut shell = Self {
             config,
-            steam_found: steam_inst.is_some(),
+            steam_found,
             steam_apps,
             entries: Vec::new(),
             page: Page::Library,
@@ -260,9 +281,10 @@ impl Shell {
             notice: None,
             session: None,
             controller_tip_open: false,
-            steam_running: crate::steam::active_user() != 0,
+            steam_running: demo.is_some() || crate::steam::active_user() != 0,
             update_rx,
             update: None,
+            demo,
             _subscriptions: subscriptions,
             _poll: poll,
         };
@@ -277,7 +299,7 @@ impl Shell {
     /// Session events, the Steam status and the update lookup, read on a timer.
     fn tick(&mut self, tick: u32, cx: &mut Context<Self>) {
         let mut changed = self.poll_session(cx);
-        if tick.is_multiple_of(STEAM_STATUS_TICKS) {
+        if self.demo.is_none() && tick.is_multiple_of(STEAM_STATUS_TICKS) {
             let running = crate::steam::active_user() != 0;
             changed |= running != self.steam_running;
             self.steam_running = running;
@@ -321,14 +343,41 @@ impl Shell {
 
     fn save_config(&mut self) {
         crate::i18n::set_language(self.config.language);
+        if self.demo.is_some() {
+            return;
+        }
         if let Err(e) = self.config.save() {
             crate::runner::log(&format!("Saving settings failed: {e:#}"));
         }
     }
 
     fn refresh_entries(&mut self) {
-        self.entries =
-            library::build_entries(&self.config.recent_games, &self.steam_apps, |p| p.is_file());
+        let demo = self.demo.as_deref();
+        self.entries = library::build_entries(&self.config.recent_games, &self.steam_apps, |p| {
+            game_exists(demo, p)
+        });
+    }
+
+    fn game_exists(&self, path: &Path) -> bool {
+        game_exists(self.demo.as_deref(), path)
+    }
+
+    /// How `path` would be launched. Demo games have no files to look at, so their library entry decides.
+    fn plan_for(&self, path: &Path) -> LaunchPlan {
+        if self.demo.is_none() {
+            return LaunchPlan::for_target(path);
+        }
+        match self
+            .entries
+            .iter()
+            .find(|e| library::same_path(&e.path, path))
+        {
+            Some(Entry {
+                source: library::Source::Steam { appid },
+                ..
+            }) => LaunchPlan::SteamApp { appid: *appid },
+            _ => LaunchPlan::External,
+        }
     }
 
     /// Placeholders are plain strings, so they are reset when the language changes.
@@ -414,7 +463,7 @@ impl Shell {
         }
 
         let path = crate::runner::clean_target_path(Path::new(path_str));
-        if !path.exists() {
+        if !self.game_exists(&path) {
             self.notice = Some((
                 format!(
                     "{}: {path_str}",
@@ -430,7 +479,25 @@ impl Shell {
         self.refresh_entries();
         let inputs = self.config.guest_inputs(&path);
 
-        match start_launch(&path, &args, inputs) {
+        let started = if self.demo.is_some() {
+            let name = self
+                .entries
+                .iter()
+                .find(|e| library::same_path(&e.path, &path))
+                .map_or_else(
+                    || {
+                        path.file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    },
+                    |e| e.name.clone(),
+                );
+            Ok(demo::launch(self.plan_for(&path), name))
+        } else {
+            start_launch(&path, &args, inputs)
+        };
+        match started {
             Ok(launch) => {
                 self.notice = None;
                 self.controller_tip_open = false;
@@ -456,6 +523,17 @@ impl Shell {
     }
 
     fn create_shortcut(&mut self, path: &Path) {
+        if self.demo.is_some() {
+            self.notice = Some((
+                tr(
+                    "Demo mode: no shortcut was created.",
+                    "Tryb demo: skrót nie został utworzony.",
+                )
+                .into(),
+                false,
+            ));
+            return;
+        }
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Game");
         self.notice = Some(
             match crate::installer::create_desktop_shortcut(name, path) {
@@ -539,10 +617,16 @@ impl Shell {
                                 .min_w_0()
                                 .child(div().text_sm().font_semibold().child("RemotePlayForever"))
                                 .child(
-                                    div()
+                                    h_flex()
+                                        .gap_1p5()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                                        .child(concat!("v", env!("CARGO_PKG_VERSION")))
+                                        .when(self.demo.is_some(), |this| {
+                                            this.child(
+                                                Tag::warning().small().outline().child("Demo"),
+                                            )
+                                        }),
                                 ),
                         ),
                 ),

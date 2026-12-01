@@ -145,6 +145,9 @@ remoteplayforever.exe --cli
 
 # List installed Steam games
 remoteplayforever.exe --list-games
+
+# Try the window with made-up games and a simulated session (nothing is saved or started)
+remoteplayforever.exe --demo
 ```
 
 ## Verifying a download

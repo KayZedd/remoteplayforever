@@ -5769,6 +5769,7 @@ dependencies = [
  "gpui-kit",
  "libloading",
  "rfd",
+ "rust-embed",
  "serde",
  "serde_json",
  "ureq",

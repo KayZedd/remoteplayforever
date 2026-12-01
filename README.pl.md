@@ -131,6 +131,9 @@ remoteplayforever.exe --cli
 
 # Lista zainstalowanych gier ze Steama
 remoteplayforever.exe --list-games
+
+# Okno z przykładowymi grami i symulowaną sesją (nic nie jest zapisywane ani uruchamiane)
+remoteplayforever.exe --demo
 ```
 
 ## Weryfikacja pobranego pliku
