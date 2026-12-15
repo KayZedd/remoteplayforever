@@ -47,6 +47,16 @@ enum Page {
 }
 
 /// Whether a game file is there: on disk, or in the demo library when `demo` is set.
+/// Installed Steam games and the Steam folder; empty when Steam is not installed.
+fn load_steam() -> (Vec<SteamApp>, Option<PathBuf>) {
+    let steam = SteamInstallation::detect().ok();
+    let apps = steam
+        .as_ref()
+        .map(|s| s.get_installed_apps())
+        .unwrap_or_default();
+    (apps, steam.map(|s| s.steam_path))
+}
+
 /// A game's cover, in order: the picture the user picked here, the custom artwork set in Steam
 /// (for a non-Steam game, through its Steam shortcut), Steam's cached library art.
 fn resolve_cover(
@@ -176,12 +186,7 @@ impl Shell {
             let (config, steam) = demo::config(config, now);
             (config, true, steam, None, Some(demo::paths()))
         } else {
-            let steam_inst = SteamInstallation::detect().ok();
-            let apps = steam_inst
-                .as_ref()
-                .map(|s| s.get_installed_apps())
-                .unwrap_or_default();
-            let path = steam_inst.map(|s| s.steam_path);
+            let (apps, path) = load_steam();
             (config, path.is_some(), apps, path, None)
         };
         let update_rx =
@@ -464,6 +469,38 @@ impl Shell {
             }
         }
         library::sort_entries(&mut self.entries, self.config.library_sort);
+    }
+
+    /// Read the Steam games, covers, icons and play times again, e.g. after installing a game.
+    pub(super) fn reload_library(&mut self, cx: &mut Context<Self>) {
+        let before = self.entries.len();
+        if self.demo.is_none() {
+            let (apps, path) = load_steam();
+            self.steam_found = path.is_some();
+            self.steam_apps = apps;
+            self.steam_path = path;
+            // During a session the session host keeps the friend list current.
+            if !self.session_active() {
+                self.friends = crate::steam::friends();
+            }
+        }
+        self.refresh_entries();
+        let now = self.entries.len();
+        self.notice = Some((
+            match now.cmp(&before) {
+                std::cmp::Ordering::Greater => format!(
+                    "{} {}",
+                    tr(
+                        "Library refreshed. New games:",
+                        "Biblioteka odświeżona. Nowe gry:"
+                    ),
+                    now - before
+                ),
+                _ => tr("Library refreshed.", "Biblioteka odświeżona.").to_string(),
+            },
+            false,
+        ));
+        cx.notify();
     }
 
     /// Pin the game at `path` to the top of the library, or unpin it.

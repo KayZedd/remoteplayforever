@@ -586,6 +586,18 @@ impl Shell {
                                 ),
                             )
                             .child(
+                                Button::new("reload-library")
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip(tr(
+                                        "Refresh the library: new Steam games, covers, play time",
+                                        "Odśwież bibliotekę: nowe gry Steam, okładki, czas gry",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reload_library(cx);
+                                    })),
+                            )
+                            .child(
                                 Button::new("add-game")
                                     .outline()
                                     .icon(IconName::Plus)

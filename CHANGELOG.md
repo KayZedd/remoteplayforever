@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Covers for any game: a picture picked in the game's panel, custom artwork set in Steam (non-Steam shortcuts found through `shortcuts.vdf`), Steam's library cache, else the executable's icon on the generated cover and in the list view.
 - Pin games to the top of the library and sort it by recent, name or play time (Steam's `Playtime` from `localconfig.vdf`); the game panel shows the time played.
 - Argument profiles per game: save the current arguments with **+**, pick a saved line before Play; Enter in the arguments field launches.
+- Refresh button in the library: reads installed Steam games, covers, play time and friends again without a restart.
 - New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.
