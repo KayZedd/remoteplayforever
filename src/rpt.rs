@@ -127,6 +127,23 @@ pub fn window_bind(bound: bool, waited: Duration, timeout: Option<Duration>) -> 
     }
 }
 
+/// The first of `pids` whose window Steam's stream manager started capturing for `game_id`,
+/// from lines of Steam's `logs\streaming_log.txt` such as
+/// `Adding window 853580 (1) for process 5804 and gameID 480`.
+///
+/// `GetRemotePlayTogetherGroupIDForOverlayPID` cannot answer this: it returned 0 for the game
+/// process (and for its overlay UI process) while Steam was capturing the game window.
+pub fn captured_window_process(log: &str, pids: &[u32], game_id: u32) -> Option<u32> {
+    let game = format!(" and gameID {game_id}");
+    log.lines().find_map(|line| {
+        let rest = line.split_once("] Adding window ")?.1;
+        let (_, rest) = rest.split_once(" for process ")?;
+        let (pid, tail) = rest.split_once(' ')?;
+        let pid: u32 = pid.parse().ok()?;
+        (format!(" {tail}").trim_end() == game && pids.contains(&pid)).then_some(pid)
+    })
+}
+
 /// Processes started under `root`, at any depth, from `(pid, parent pid)` pairs. The root itself
 /// is left out: it is the overlay launcher, which carries the overlay under the same game id
 /// but has no window to capture.
@@ -176,6 +193,45 @@ struct WindowWatch {
     launcher: u32,
     since: Instant,
     timeout: Option<Duration>,
+    /// Steam's `logs\streaming_log.txt`, and how much of it was there when the session started.
+    stream_log: Option<(PathBuf, u64)>,
+}
+
+impl WindowWatch {
+    fn new(launcher: u32, timeout: Option<Duration>) -> Self {
+        let stream_log = crate::steam::SteamInstallation::detect()
+            .ok()
+            .map(|s| s.steam_path.join("logs").join("streaming_log.txt"))
+            .map(|path| {
+                let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+                (path, len)
+            });
+        Self {
+            launcher,
+            since: Instant::now(),
+            timeout,
+            stream_log,
+        }
+    }
+
+    /// What Steam wrote to its stream log since the session started. Steam starts a new file
+    /// when it restarts; then the whole new file counts.
+    fn new_stream_log(&self) -> String {
+        use std::io::{Read, Seek, SeekFrom};
+        let Some((path, start)) = &self.stream_log else {
+            return String::new();
+        };
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return String::new();
+        };
+        let len = file.metadata().map_or(0, |m| m.len());
+        let from = if len < *start { 0 } else { *start };
+        let mut bytes = Vec::new();
+        let _ = file
+            .seek(SeekFrom::Start(from))
+            .and_then(|_| file.read_to_end(&mut bytes));
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,10 +317,84 @@ fn printable_cstr(bytes: &[u8], off: usize) -> Option<&str> {
     std::str::from_utf8(run).ok()
 }
 
-/// Join URL out of a `RemotePlayInviteResult_t` payload. It sits at offset 56 on current builds;
-/// if the struct moves, fall back to the first URL-looking string in the payload.
+/// Log the first `bytes` of a callback as hex (not the join link that follows them).
+fn log_head(id: i32, payload: &[u8], bytes: usize) {
+    let hex: String = payload
+        .iter()
+        .take(bytes)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    log(&format!(
+        "rpt: callback {id} ({} bytes): {hex}",
+        payload.len()
+    ));
+}
+
+/// Guest id of a new invite slot. A link slot (`steam` 0) takes the next free guest id. A friend
+/// is invited by account alone, guest id 0, as the Steam UI does
+/// (`SteamClient.RemotePlay.CreateInviteAndSession(group, steamid)`); with a guest id as well,
+/// Steam answered the invite with a launch timeout and nothing reached the friend.
+pub fn invite_guest_id(steam: u64, available: u32) -> u32 {
+    if steam == 0 { available.max(1) } else { 0 }
+}
+
+/// How long Steam gets to say whether a friend invite went out.
+const INVITE_ANSWER: Duration = Duration::from_secs(20);
+
+/// `RemotePlayInviteResult_t` (callback 1100028), as seen on client 1794536281:
+/// `RemotePlayPlayer_t` (steam id @0, guest id @8, group @12; 36 bytes), the launch result @36,
+/// the game id @40 and the join URL @48 (empty for an invite to a friend).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InviteResult {
+    pub steam: u64,
+    pub guest_id: u32,
+    pub group: u32,
+    /// `ERemoteClientLaunchResult`; 1 is OK.
+    pub result: u32,
+}
+
+const INVITE_RESULT_OFFSET: usize = 36;
+const INVITE_URL_OFFSET: usize = 48;
+const LAUNCH_OK: u32 = 1;
+
+pub fn parse_invite_result(payload: &[u8]) -> Option<InviteResult> {
+    Some(InviteResult {
+        steam: read_u64(payload, 0)?,
+        guest_id: read_u32(payload, 8)?,
+        group: read_u32(payload, 12)?,
+        result: read_u32(payload, INVITE_RESULT_OFFSET)?,
+    })
+}
+
+/// Why Steam could not invite a friend, from `ERemoteClientLaunchResult` (the names the
+/// Steam UI uses for the same codes). `None` when the invite went out.
+pub fn invite_failure(result: u32) -> Option<&'static str> {
+    Some(match result {
+        LAUNCH_OK => return None,
+        3 => tr(
+            "Steam needs its window open on your friend's side",
+            "Steam znajomego musi mieć otwarte okno",
+        ),
+        6 | 7 => tr(
+            "your friend's Steam did not answer in time (offline, or Steam not running)",
+            "Steam znajomego nie odpowiedział na czas (offline albo Steam nie działa)",
+        ),
+        8 => tr(
+            "your friend's Steam could not start the stream",
+            "Steam znajomego nie mógł uruchomić strumienia",
+        ),
+        9 => tr(
+            "your friend is running another game",
+            "znajomy ma uruchomioną inną grę",
+        ),
+        _ => tr("Steam refused the invite", "Steam odrzucił zaproszenie"),
+    })
+}
+
+/// Join URL out of a `RemotePlayInviteResult_t` payload (see [`InviteResult`]). If the struct
+/// moves, fall back to the first URL-looking string in the payload.
 pub fn extract_url(payload: &[u8]) -> Option<String> {
-    if let Some(s) = printable_cstr(payload, 56).filter(|s| looks_like_url(s)) {
+    if let Some(s) = printable_cstr(payload, INVITE_URL_OFFSET).filter(|s| looks_like_url(s)) {
         return Some(s.to_string());
     }
     (16..payload.len())
@@ -377,6 +507,8 @@ struct Host {
     window_watch: Option<WindowWatch>,
     /// The friend list last sent to the window.
     sent_friends: Option<Vec<crate::session::FriendState>>,
+    /// Friends invited whose invite Steam has not answered yet, with when they were invited.
+    pending_invites: Vec<(u64, Instant)>,
 }
 
 type SetBitrateFn = unsafe extern "C" fn(*mut c_void, i32);
@@ -605,6 +737,7 @@ impl Host {
                 friends: SteamFriends::open(client, user, pipe),
                 window_watch: None,
                 sent_friends: None,
+                pending_invites: Vec::new(),
             })
         }
     }
@@ -790,6 +923,12 @@ impl Host {
     }
 
     fn handle_callback(&mut self, id: i32, payload: &[u8]) {
+        if id == CB_INVITE_RESULT {
+            log_head(id, payload, INVITE_URL_OFFSET);
+            if let Some(answer) = parse_invite_result(payload) {
+                self.answer_invite(answer);
+            }
+        }
         if !(CB_REMOTE_PLAY_FIRST..CB_REMOTE_PLAY_LAST).contains(&id) || id == CB_INVITE_RESULT {
             return;
         }
@@ -923,9 +1062,12 @@ impl Host {
             ));
             return None;
         }
-        let guest_id = self
-            .call_u32("GetAvailableRemotePlayTogetherGuestID")
-            .max(1);
+        let guest_id = if steam == 0 {
+            self.call_u32("GetAvailableRemotePlayTogetherGuestID")
+        } else {
+            0
+        };
+        let guest_id = invite_guest_id(steam, guest_id);
         self.max_invited_guest = self.max_invited_guest.max(guest_id);
 
         let player = RemotePlayPlayer {
@@ -948,10 +1090,77 @@ impl Host {
         Some(created)
     }
 
-    /// Invite a Steam friend; Steam delivers it to their chat, no link involved.
+    /// Steam's answer to a friend invite: tell the window it went out, or why not and drop the
+    /// slot Steam kept for it.
+    fn answer_invite(&mut self, answer: InviteResult) {
+        let Some(ix) = self
+            .pending_invites
+            .iter()
+            .position(|(s, _)| *s == answer.steam)
+        else {
+            return;
+        };
+        self.pending_invites.remove(ix);
+        log(&format!(
+            "rpt: invite result {} for {} (group {}, guest {})",
+            answer.result, answer.steam, answer.group, answer.guest_id
+        ));
+        match invite_failure(answer.result) {
+            None => emit(HostEvent::Invited(answer.steam)),
+            Some(why) => {
+                self.cancel_invite(answer.steam, answer.guest_id, answer.group);
+                emit(HostEvent::Error(format!(
+                    "{}: {why}",
+                    tr(
+                        "The invite did not go out",
+                        "Zaproszenie nie zostało wysłane"
+                    )
+                )));
+            }
+        }
+    }
+
+    /// Friends whose invite Steam never answered.
+    fn expire_invites(&mut self) {
+        let before = self.pending_invites.len();
+        self.pending_invites
+            .retain(|(_, since)| since.elapsed() < INVITE_ANSWER);
+        if self.pending_invites.len() < before {
+            log("rpt: Steam did not answer a friend invite");
+            emit(HostEvent::Error(
+                tr(
+                    "Steam did not confirm the invite. Send your friend the link instead.",
+                    "Steam nie potwierdził zaproszenia. Wyślij znajomemu link.",
+                )
+                .into(),
+            ));
+        }
+    }
+
+    fn cancel_invite(&self, steam: u64, guest_id: u32, group: u32) {
+        let Some(f) = self.method("CancelRemotePlayInviteAndSession") else {
+            return;
+        };
+        let player = RemotePlayPlayer {
+            steam_id: steam,
+            guest_id,
+            group_id: group,
+            ..Default::default()
+        };
+        let f: unsafe extern "C" fn(*mut c_void, *const RemotePlayPlayer) =
+            unsafe { std::mem::transmute(f) };
+        unsafe { f(self.rcm, &player) }
+    }
+
+    /// Invite a Steam friend; Steam delivers it to their chat, no link involved. Whether it went
+    /// out is known only from Steam's invite result (see `answer_invite`).
     fn invite_friend(&mut self, steam: u64) {
         match self.create_invite(steam) {
-            Some(true) => emit(HostEvent::Invited(steam)),
+            Some(true) => {
+                self.pending_invites.retain(|(s, _)| *s != steam);
+                self.pending_invites.push((steam, Instant::now()));
+                status(tr("Sending the invite...", "Wysyłanie zaproszenia..."));
+            }
             Some(false) => emit(HostEvent::Error(
                 tr(
                     "Steam did not send the invite",
@@ -976,11 +1185,12 @@ impl Host {
             }
             let mut url = None;
             for (id, payload) in callbacks {
-                if id == CB_INVITE_RESULT {
+                // A friend's invite result may arrive here too; it carries their steam id.
+                let link_slot = parse_invite_result(&payload).is_some_and(|r| r.steam == 0);
+                if id == CB_INVITE_RESULT && link_slot {
                     url = url.or_else(|| extract_url(&payload));
-                } else {
-                    self.handle_callback(id, &payload);
                 }
+                self.handle_callback(id, &payload);
             }
             if let Some(url) = url {
                 let url = normalize_url(&url);
@@ -1008,25 +1218,22 @@ impl Host {
         let group = self.group();
         let bound = (group != 0)
             .then(|| {
-                descendants(&process_list(), watch.launcher)
-                    .into_iter()
-                    .find(|&pid| {
-                        self.call_u32_u32("GetRemotePlayTogetherGroupIDForOverlayPID", pid) == group
-                    })
+                let ours = descendants(&process_list(), watch.launcher);
+                captured_window_process(&watch.new_stream_log(), &ours, self.appid)
             })
             .flatten();
         match window_bind(bound.is_some(), watch.since.elapsed(), watch.timeout) {
             WindowBind::Waiting => {}
             WindowBind::Bound => {
                 log(&format!(
-                    "rpt: Steam ties game process {} to group {group}: guests get the game window",
+                    "rpt: Steam captures the window of game process {}: guests get the game window",
                     bound.unwrap_or_default()
                 ));
                 self.window_watch = None;
             }
             WindowBind::FallBack => {
                 log(&format!(
-                    "rpt: no process under launcher {} is tied to group {group} after {} s: sharing the desktop",
+                    "rpt: Steam logged no captured window under launcher {} (group {group}) after {} s: sharing the desktop",
                     watch.launcher,
                     watch.timeout.unwrap_or_default().as_secs()
                 ));
@@ -1145,6 +1352,7 @@ impl Host {
             }
 
             if last_publish.elapsed() > Duration::from_secs(2) {
+                self.expire_invites();
                 self.check_window_bind();
                 self.publish_group(false);
                 if self.guest_connected {
@@ -1257,11 +1465,10 @@ pub fn run_host(
     log(&format!("rpt: group {group} live"));
     host.set_quality(config.stream_quality);
     if let (false, Some(launcher)) = (desktop_stream, launcher) {
-        host.window_watch = Some(WindowWatch {
+        host.window_watch = Some(WindowWatch::new(
             launcher,
-            since: Instant::now(),
-            timeout: window_bind_timeout(config.window_bind_timeout_secs),
-        });
+            window_bind_timeout(config.window_bind_timeout_secs),
+        ));
     }
 
     status(tr(
@@ -1508,14 +1715,87 @@ mod tests {
         assert_eq!(map["GetLocalRemotePlayTogetherGroupID"], 1);
     }
 
+    /// Head of a real 1100028 payload for a link slot (guest 1, group 5, OK, game 480), client
+    /// 1794536281; the join URL after it is made up.
+    fn real_invite_result() -> Vec<u8> {
+        let head = "0000000000000000010000000500000000000000000000000000000000000000\
+                    0000000001000000e001000000000000";
+        let mut payload: Vec<u8> = (0..head.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&head[i..i + 2], 16).unwrap())
+            .collect();
+        payload.extend_from_slice(b"https://s.team/remoteplay/connect/AbCd12\0");
+        payload.resize(1072, 0);
+        payload
+    }
+
     #[test]
     fn url_at_known_offset() {
-        let mut payload = vec![0u8; 200];
-        put(&mut payload, 56, b"s.team/remoteplay/connect/1234\0");
         assert_eq!(
-            extract_url(&payload).as_deref(),
-            Some("s.team/remoteplay/connect/1234")
+            extract_url(&real_invite_result()).as_deref(),
+            Some("https://s.team/remoteplay/connect/AbCd12")
         );
+    }
+
+    #[test]
+    fn invite_result_layout_matches_steam() {
+        assert_eq!(
+            parse_invite_result(&real_invite_result()),
+            Some(InviteResult {
+                steam: 0,
+                guest_id: 1,
+                group: 5,
+                result: 1
+            })
+        );
+        let mut friend = real_invite_result();
+        friend[..8].copy_from_slice(&76561198000000001u64.to_le_bytes());
+        friend[8..12].copy_from_slice(&0u32.to_le_bytes());
+        friend[36..40].copy_from_slice(&6u32.to_le_bytes());
+        let parsed = parse_invite_result(&friend).unwrap();
+        assert_eq!(
+            (parsed.steam, parsed.guest_id, parsed.result),
+            (76561198000000001, 0, 6)
+        );
+        assert_eq!(parse_invite_result(&friend[..39]), None);
+    }
+
+    #[test]
+    fn a_captured_game_window_is_read_from_steams_stream_log() {
+        // Real lines from Steam's logs\streaming_log.txt, client 1794536281.
+        let log = "[2026-12-15 20:52:32][2135.607831] Adding process 5804 for gameID 480\n\
+                   [2026-12-15 20:52:44][2147.642117] Setting capture only gameID to 480\n\
+                   [2026-12-15 20:52:44][2147.645460] Adding window 853580 (1) for process 5804 and gameID 480\n";
+        assert_eq!(captured_window_process(log, &[6472, 5804], 480), Some(5804));
+        assert_eq!(captured_window_process(log, &[6472], 480), None, "not ours");
+        assert_eq!(
+            captured_window_process(log, &[5804], 4000),
+            None,
+            "other game"
+        );
+        let only_process = "[x][1] Adding process 5804 for gameID 480\n";
+        assert_eq!(captured_window_process(only_process, &[5804], 480), None);
+        let removed = "[x][1] Adding window 1 (1) for process 58040 and gameID 480\n";
+        assert_eq!(
+            captured_window_process(removed, &[5804], 480),
+            None,
+            "whole pid only"
+        );
+    }
+
+    #[test]
+    fn friends_are_invited_by_account_and_links_by_guest_id() {
+        assert_eq!(invite_guest_id(76561198000000001, 3), 0);
+        assert_eq!(invite_guest_id(0, 3), 3);
+        assert_eq!(invite_guest_id(0, 0), 1);
+    }
+
+    #[test]
+    fn only_an_ok_invite_counts_as_sent() {
+        assert_eq!(invite_failure(1), None);
+        for failed in [2, 3, 6, 7, 8, 9, 42] {
+            assert!(invite_failure(failed).is_some(), "{failed}");
+        }
     }
 
     #[test]

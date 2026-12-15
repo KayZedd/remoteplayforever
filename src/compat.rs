@@ -1,9 +1,29 @@
 use crate::runner;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// Automatically detect whether the target game has controller/gamepad support.
 /// Decides the initial controller permission for Remote Play Together guests.
+///
+/// The window asks on every frame it draws the game panel, so the answer is worked out (files
+/// read, the reason logged) once per executable and kept for the rest of the run.
 pub fn detect_controller_support(target_path: &Path) -> bool {
+    static KNOWN: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    let key = PathBuf::from(target_path.as_os_str().to_ascii_lowercase());
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(&answer) = known.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return answer;
+    }
+    let answer = detect(target_path);
+    known
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, answer);
+    answer
+}
+
+fn detect(target_path: &Path) -> bool {
     let lower_name = target_path.to_string_lossy().to_lowercase();
 
     // 1. Known keyboard-only games
@@ -101,6 +121,24 @@ mod tests {
     fn test_detect_controller_support_farmer() {
         let p = Path::new("C:\\Gry\\The Farmer Was Replaced\\TheFarmerWasReplaced.exe");
         assert!(!detect_controller_support(p));
+    }
+
+    #[test]
+    fn the_answer_is_worked_out_once_per_executable() {
+        let dir = std::env::temp_dir().join(format!("rpf-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let controls = dir.join("controls.txt");
+        std::fs::write(&controls, "move up = W").unwrap();
+        let exe = dir.join("Game.exe");
+        assert!(
+            !detect_controller_support(&exe),
+            "keyboard-only controls file"
+        );
+        // Gone from disk: a second ask (any letter case) must not read the folder again.
+        std::fs::remove_file(&controls).unwrap();
+        let upper = PathBuf::from(exe.as_os_str().to_ascii_uppercase());
+        assert!(!detect_controller_support(&upper));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
