@@ -1213,7 +1213,8 @@ impl Shell {
                     .gap_2()
                     .py_3()
                     .px_1()
-                    .child(img("forever.svg").w(px(43.)).h(px(32.)))
+                    // 189 x 93, the mark of the app icon (scripts/make_icon.py)
+                    .child(img("forever.svg").w(px(46.)).h(px(22.6)))
                     .child(
                         v_flex()
                             .child(

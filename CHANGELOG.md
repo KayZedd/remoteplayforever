@@ -31,7 +31,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 - The window toolkit moved from egui to GPUI (gpui-kit); the build needs Rust 1.100, pinned in `rust-toolchain.toml`.
-- New application icon (exe, taskbar, tray, installer): the infinity-with-play mark on a dark tile, with a heavier version for 32 px and below. `scripts/make_icon.py` builds `assets/icon.svg` and `assets/icon.ico`.
+- New application icon (exe, taskbar, tray, installer): the infinity-with-play mark on a dark tile, with a heavier version for 32 px and below. The sidebar logo is the same mark. `scripts/make_icon.py` builds `assets/icon.svg`, `assets/icon.ico` and `assets/forever.svg`.
 - Release builds use thin LTO, one codegen unit and stripped symbols (smaller exe).
 - `launch.log` rotates at 1 MB (previous log kept as `launch.log.old`).
 - A guest appearing twice in the session card is listed once.

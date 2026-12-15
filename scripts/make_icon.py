@@ -1,4 +1,5 @@
-"""Build the application icon: assets/icon.svg and assets/icon.ico.
+"""Build the application icon (assets/icon.svg, assets/icon.ico) and the sidebar logo
+(assets/forever.svg, the same mark without the tile).
 
 The mark is the infinity-with-play of assets/forever.svg redrawn on a tile: one line of even
 weight made of two circles joined by the two crossing diagonals, a real gap where one diagonal
@@ -69,7 +70,7 @@ def play(cx: float, cy: float, h: float, corner: float) -> str:
     return "".join(out) + "Z"
 
 
-def svg(style: str, small: bool) -> str:
+def svg(style: str, small: bool, tile: bool = True) -> str:
     inset, radius = (0, 52) if small else (12, 56)
     stroke = 25 if small else 17
     r = 37 if small else 37
@@ -95,7 +96,26 @@ def svg(style: str, small: bool) -> str:
         if gap
         else ""
     )
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+    if tile:
+        header = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">'
+        plate = (
+            f'<rect x="{inset}" y="{inset}" width="{256 - 2 * inset}" height="{256 - 2 * inset}" '
+            f'rx="{radius}" fill="url(#tile)"/>\n'
+            f'  <rect x="{inset + 0.75}" y="{inset + 0.75}" width="{254.5 - 2 * inset}" '
+            f'height="{254.5 - 2 * inset}" rx="{radius - 0.75}" fill="none" stroke="#ffffff" '
+            'stroke-opacity="0.09" stroke-width="1.5"/>'
+        )
+    else:
+        # The mark alone, cropped to its line with 1 unit to spare, for the window's sidebar.
+        half_w = lobe_gap + r + stroke / 2 + 1
+        half_h = r + stroke / 2 + 1
+        x0, y0, w, h = 128 - half_w, 128 - half_h, 2 * half_w, 2 * half_h
+        header = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{f(w)}" height="{f(h)}" '
+            f'viewBox="{f(x0)} {f(y0)} {f(w)} {f(h)}">'
+        )
+        plate = ""
+    return f"""{header}
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="{TILE_TOP}"/>
@@ -110,8 +130,7 @@ def svg(style: str, small: bool) -> str:
       {cut}
     </mask>
   </defs>
-  <rect x="{inset}" y="{inset}" width="{256 - 2 * inset}" height="{256 - 2 * inset}" rx="{radius}" fill="url(#tile)"/>
-  <rect x="{inset + 0.75}" y="{inset + 0.75}" width="{254.5 - 2 * inset}" height="{254.5 - 2 * inset}" rx="{radius - 0.75}" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1.5"/>
+  {plate}
   <g fill="none" stroke="{INK}" stroke-width="{stroke}" stroke-linecap="round">
     <g mask="url(#under)">
       <path d="{shape["loops"]}"/>
@@ -165,6 +184,7 @@ def main() -> int:
         return 0
 
     (ROOT / "assets" / "icon.svg").write_text(large, encoding="utf-8")
+    (ROOT / "assets" / "forever.svg").write_text(svg(args.style, False, tile=False), encoding="utf-8")
     images[-1].save(
         ROOT / "assets" / "icon.ico",
         format="ICO",

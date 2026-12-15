@@ -1,4 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="172" height="128" viewBox="0 0 43 32">
-  <path fill="none" stroke="#f6f6f6" stroke-width="3.6" stroke-linecap="round" d="M17 20l-3 3a7.8 7.8 0 1 1 0-14l15 14a7.8 7.8 0 1 0 0-14L14 23"/>
-  <path fill="#f6f6f6" d="M30 12l6.5 4-6.5 4z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="189" height="93" viewBox="33.5 81.5 189 93">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e1e21"/>
+      <stop offset="1" stop-color="#0b0b0c"/>
+    </linearGradient>
+    <mask id="under" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect width="256" height="256" fill="white"/>
+      <path d="M108.52 104.43L147.48 151.57" stroke="black" stroke-width="29" stroke-linecap="butt"/>
+    </mask>
+    <mask id="over" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect width="256" height="256" fill="white"/>
+      
+    </mask>
+  </defs>
+  
+  <g fill="none" stroke="#f4f4f3" stroke-width="17" stroke-linecap="round">
+    <g mask="url(#under)">
+      <path d="M108.52 104.43A37 37 0 1 0 108.52 151.57M147.48 104.43A37 37 0 1 1 147.48 151.57"/>
+      <path d="M108.52 151.57L147.48 104.43"/>
+    </g>
+    <g mask="url(#over)">
+      <path d="M108.52 104.43L147.48 151.57"/>
+      
+    </g>
+  </g>
+  <path d="M169.26 115.5Q169.26 112 172.29 113.75L193.94 126.25Q196.98 128 193.94 129.75L172.29 142.25Q169.26 144 169.26 140.5Z" fill="#f4f4f3"/>
 </svg>
