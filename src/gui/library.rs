@@ -971,8 +971,74 @@ impl Shell {
                 })
                 .into_any_element()
         };
-        let arguments =
-            field(tr("Arguments", "Argumenty"), &theme).child(Input::new(&self.args_input));
+        let args_text = crate::config::normalize_args(&self.args_input.read(cx).value());
+        let profiles = self
+            .config
+            .game(&path)
+            .map(|g| g.arg_profiles.clone())
+            .unwrap_or_default();
+        let can_save = has_selected && !args_text.is_empty() && !profiles.contains(&args_text);
+        let save_path = path.clone();
+        let profile_chips = profiles.into_iter().enumerate().map(|(ix, line)| {
+            let active = line == args_text;
+            let (pick, remove, remove_path) = (line.clone(), line.clone(), path.clone());
+            h_flex()
+                .id(("profile", ix))
+                .gap_1()
+                .max_w_full()
+                .pl_2()
+                .pr_0p5()
+                .py_0p5()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(if active { theme.ring } else { theme.border })
+                .when(active, |this| this.bg(theme.list_active))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.args_input
+                        .update(cx, |s, cx| s.set_value(pick.clone(), window, cx));
+                    cx.notify();
+                }))
+                .child(div().min_w_0().truncate().text_xs().child(mono(line, cx)))
+                .child(
+                    Button::new(("profile-remove", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip(tr("Forget this profile", "Usuń ten profil"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.config.remove_profile(&remove_path, &remove);
+                            this.save_config();
+                            cx.notify();
+                        })),
+                )
+        });
+        let arguments = field(tr("Arguments", "Argumenty"), &theme)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.args_input)))
+                    .child(
+                        Button::new("profile-save")
+                            .outline()
+                            .icon(IconName::Plus)
+                            .tooltip(tr(
+                                "Save these arguments as a profile of this game",
+                                "Zapisz te argumenty jako profil tej gry",
+                            ))
+                            .disabled(!can_save)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let args = this.args_input.read(cx).value().to_string();
+                                if this.config.save_profile(&save_path, &args) {
+                                    this.save_config();
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(h_flex().gap_1().flex_wrap().children(profile_chips));
 
         let launch = v_flex()
             .gap_2()

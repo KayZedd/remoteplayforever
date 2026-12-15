@@ -36,6 +36,8 @@ pub struct GameSettings {
     pub cover: Option<PathBuf>,
     /// Pinned to the top of the library.
     pub favorite: bool,
+    /// Saved argument lines to pick from before Play.
+    pub arg_profiles: Vec<String>,
 }
 
 impl GameSettings {
@@ -47,6 +49,7 @@ impl GameSettings {
             && self.bitrate_mbps.is_none()
             && self.cover.is_none()
             && !self.favorite
+            && self.arg_profiles.is_empty()
     }
 }
 
@@ -235,6 +238,27 @@ impl Config {
         }
     }
 
+    /// Keep `args` as an argument profile of the game at `path`. Blank or already saved
+    /// lines (spacing aside) are not added. Only in memory: the caller saves.
+    pub fn save_profile(&mut self, path: &Path, args: &str) -> bool {
+        let line = normalize_args(args);
+        if line.is_empty()
+            || self
+                .game(path)
+                .is_some_and(|g| g.arg_profiles.contains(&line))
+        {
+            return false;
+        }
+        self.edit_game(path, |g| g.arg_profiles.push(line));
+        true
+    }
+
+    /// Forget the argument profile `args` of the game at `path`. Only in memory.
+    pub fn remove_profile(&mut self, path: &Path, args: &str) {
+        let line = normalize_args(args);
+        self.edit_game(path, |g| g.arg_profiles.retain(|p| *p != line));
+    }
+
     /// The controller mode for `path`: its own, or the global one.
     pub fn controller_mode(&self, path: &Path) -> GuestControllerMode {
         self.game(path)
@@ -266,6 +290,11 @@ impl Config {
             .and_then(|g| g.bitrate_mbps)
             .unwrap_or(self.stream_bitrate_mbps)
     }
+}
+
+/// An argument line with single spaces, as launches split it.
+pub fn normalize_args(args: &str) -> String {
+    args.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Windows paths compare case-insensitively.
@@ -454,6 +483,24 @@ mod tests {
         assert!(inputs.keyboard && inputs.mouse && !inputs.controller);
         assert_eq!(cfg.bitrate_mbps(other), 30);
         assert_eq!(cfg.controller_mode(other), GuestControllerMode::Disabled);
+    }
+
+    #[test]
+    fn argument_profiles_are_kept_once_and_removed_by_content() {
+        let mut cfg = Config::default();
+        let game = Path::new("a.exe");
+        assert!(cfg.save_profile(game, "-windowed  -nosound"));
+        assert!(!cfg.save_profile(Path::new("A.EXE"), " -windowed -nosound "));
+        assert!(!cfg.save_profile(game, "   "));
+        assert!(cfg.save_profile(game, "-dx11"));
+        assert_eq!(
+            cfg.game(game).unwrap().arg_profiles,
+            ["-windowed -nosound", "-dx11"]
+        );
+        cfg.remove_profile(game, "-windowed   -nosound");
+        assert_eq!(cfg.game(game).unwrap().arg_profiles, ["-dx11"]);
+        cfg.remove_profile(game, "-dx11");
+        assert!(cfg.games.is_empty());
     }
 
     #[test]

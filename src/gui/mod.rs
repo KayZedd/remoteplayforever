@@ -243,6 +243,13 @@ impl Shell {
                         _ => {}
                     }
                 }),
+                cx.subscribe_in(&args_input, window, |this, _, event: &InputEvent, _, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } => this.launch_from_inputs(cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }
+                }),
                 cx.subscribe_in(&search_input, window, |_, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         cx.notify();
