@@ -122,7 +122,21 @@ fn replace_ignore_case(text: &str, needle: &str, with: &str) -> String {
     out
 }
 
-/// The `"version"` value of Steam's `package/steam_client_win64.manifest`.
+/// Client package manifests, 64-bit client first; older installs only have the 32-bit one.
+const CLIENT_MANIFESTS: [&str; 2] = [
+    "package/steam_client_win64.manifest",
+    "package/steam_client_win32.manifest",
+];
+
+/// The installed Steam client's version: a build timestamp, as Steam's bootstrap log names it.
+fn installed_client_version(steam: &Path) -> Option<String> {
+    CLIENT_MANIFESTS.iter().find_map(|name| {
+        let manifest = std::fs::read_to_string(steam.join(name)).ok()?;
+        steam_client_version(&manifest)
+    })
+}
+
+/// The `"version"` value of a Steam client package manifest.
 pub fn steam_client_version(manifest: &str) -> Option<String> {
     manifest.lines().find_map(|line| {
         let mut parts = line.split('"').filter(|p| !p.trim().is_empty());
@@ -153,10 +167,7 @@ fn windows_version() -> String {
 
 /// Gather everything and build the report.
 pub fn collect(config: &Config, steam_path: Option<&Path>, steam_games: usize) -> String {
-    let steam_version = steam_path.and_then(|p| {
-        let manifest = std::fs::read_to_string(p.join("package/steam_client_win64.manifest"));
-        steam_client_version(&manifest.ok()?)
-    });
+    let steam_version = steam_path.and_then(installed_client_version);
     let facts = Facts {
         windows: windows_version(),
         steam_path: steam_path.map(|p| p.display().to_string()),
@@ -196,6 +207,20 @@ mod tests {
         let manifest = "\"steam_client_win64\"\n{\n\t\"version\"\t\t\"1734567890\"\n\t\"bootstrapperversion\"\t\"1\"\n}";
         assert_eq!(steam_client_version(manifest), Some("1734567890".into()));
         assert_eq!(steam_client_version("\"x\"\n{\n}"), None);
+    }
+
+    #[test]
+    fn the_64_bit_client_manifest_wins_and_the_32_bit_one_is_the_fallback() {
+        let dir = std::env::temp_dir().join(format!("rpf-diag-{}", std::process::id()));
+        let package = dir.join("package");
+        std::fs::create_dir_all(&package).unwrap();
+        let manifest = |v: &str| format!("\"steam_client\"\n{{\n\t\"version\"\t\t\"{v}\"\n}}");
+        assert_eq!(installed_client_version(&dir), None);
+        std::fs::write(package.join("steam_client_win32.manifest"), manifest("100")).unwrap();
+        assert_eq!(installed_client_version(&dir), Some("100".into()));
+        std::fs::write(package.join("steam_client_win64.manifest"), manifest("200")).unwrap();
+        assert_eq!(installed_client_version(&dir), Some("200".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

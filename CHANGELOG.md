@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Invite Steam friends straight from the window during a session. The list comes from the Steam client (`ISteamFriends`), sorted by who is in game (with the game's name when it is installed here), online, away or offline; names cached in `localconfig.vdf` stand in until the session starts.
 - Per-game guest settings: keyboard, mouse, controller and host bitrate in the game's panel, each with a **Default** that follows Settings.
 - Covers for any game: a picture picked in the game's panel, custom artwork set in Steam (non-Steam shortcuts found through `shortcuts.vdf`), Steam's library cache, else the executable's icon on the generated cover and in the list view.
@@ -15,7 +16,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - Tray icon during a session: hide the window to the notification area (by hand or when a game starts) and bring it back with a click; global hotkey Ctrl+Alt+I copies a link for one more guest, even from inside the game.
 - **Copy diagnostic report** in Settings > Data: versions, Steam state, the last vtable scan and the end of `launch.log` for a bug report, with the profile folder, SteamIDs and invite links masked.
 - Session history: the game panel lists recent sessions (when, how long, who joined) and **Play again with ...** relaunches and invites the same friends once the session is live. Session time counts as play time for non-Steam games; Settings > Data can clear the history.
-- New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.
 - "New version available" banner from a single anonymous GitHub releases lookup on start; switch in Settings.

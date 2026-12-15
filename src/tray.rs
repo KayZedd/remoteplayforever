@@ -68,6 +68,42 @@ unsafe extern "system" fn window_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+fn take_events() -> Vec<TrayEvent> {
+    EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+/// A hidden message-only window on this thread whose messages land in [`EVENTS`].
+fn message_window() -> Option<HWND> {
+    let class: Vec<u16> = "RemotePlayForeverTray\0".encode_utf16().collect();
+    // SAFETY: plain Win32 calls with valid, NUL-terminated strings; a second RegisterClassW
+    // of the same class fails harmlessly.
+    let hwnd = unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        RegisterClassW(&wc);
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    };
+    (!hwnd.is_null()).then_some(hwnd)
+}
+
 /// Copy `text` into a fixed UTF-16 field, cut to fit, always NUL-terminated.
 fn fill(field: &mut [u16], text: &str) {
     let Some(room) = field.len().checked_sub(1) else {
@@ -95,35 +131,10 @@ impl Tray {
     /// Show the icon with `tooltip` and register the hotkey. [`Tray::has_hotkey`] says
     /// whether the hotkey could be had: another program may own it.
     pub fn new(tooltip: &str) -> Option<Self> {
-        let class: Vec<u16> = "RemotePlayForeverTray\0".encode_utf16().collect();
-        // SAFETY: plain Win32 calls with valid, NUL-terminated strings; a second
-        // RegisterClassW of the same class fails harmlessly.
+        let hwnd = message_window()?;
+        // SAFETY: plain Win32 calls on the window just created.
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(window_proc),
-                hInstance: instance,
-                lpszClassName: class.as_ptr(),
-                ..std::mem::zeroed()
-            };
-            RegisterClassW(&wc);
-            let hwnd = CreateWindowExW(
-                0,
-                class.as_ptr(),
-                class.as_ptr(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                std::ptr::null_mut(),
-                instance,
-                std::ptr::null(),
-            );
-            if hwnd.is_null() {
-                return None;
-            }
             // The exe's own icon (resource 1), or the stock one in builds without resources.
             let mut icon = LoadIconW(instance, 1 as _);
             if icon.is_null() {
@@ -175,7 +186,7 @@ impl Tray {
 
     /// Clicks and hotkey presses since the last call.
     pub fn events(&self) -> Vec<TrayEvent> {
-        EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+        take_events()
     }
 }
 
@@ -240,6 +251,33 @@ mod tests {
             Some(TrayEvent::NewLink)
         );
         assert_eq!(event_for(WM_HOTKEY, 7, 0), None);
+    }
+
+    #[test]
+    fn messages_to_the_hidden_window_queue_events_in_order() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let hwnd = message_window().expect("message-only window");
+        // SAFETY: SendMessageW runs the window procedure on this thread before returning.
+        unsafe {
+            SendMessageW(hwnd, CALLBACK, 0, WM_LBUTTONUP as LPARAM);
+            SendMessageW(hwnd, 0x0200, 0, 0); // WM_MOUSEMOVE: not ours
+            SendMessageW(hwnd, WM_HOTKEY, HOTKEY_ID as WPARAM, 0);
+            SendMessageW(hwnd, CALLBACK, 0, 0x0200); // hovering the icon
+        }
+        assert_eq!(take_events(), [TrayEvent::Show, TrayEvent::NewLink]);
+        assert!(take_events().is_empty());
+        // SAFETY: the window was created above on this thread.
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    #[ignore = "needs a desktop with a notification area; run by hand"]
+    fn the_icon_and_hotkey_can_be_set_up_and_removed() {
+        let tray = Tray::new("RemotePlayForever test").expect("tray icon");
+        assert!(tray.has_hotkey(), "Ctrl+Alt+I is taken by another program");
+        tray.notify("RemotePlayForever", "test");
+        assert!(tray.events().is_empty());
+        drop(tray);
     }
 
     #[test]
