@@ -98,6 +98,8 @@ Two launch modes, chosen automatically:
 | Non-Steam game | From its `.exe`, with the **Steam overlay** (Shift+Tab, Steam Input, guest controllers) | `480`, used only as a label; nothing is installed | **Your whole desktop** |
 
 > With a non-Steam game guests see your whole desktop. Close private windows before sending the link.
+>
+> **Experimental:** Settings > **Share only the game window for non-Steam games** (or `--window-stream`) leaves the desktop out and lets Steam capture the game through the overlay loaded into it. Not confirmed to work yet: if guests see a black screen or no picture, turn it off. `launch.log` says whether the overlay loaded (`overlay: loaded ...`).
 
 ### The overlay in a non-Steam game
 
@@ -148,6 +150,9 @@ remoteplayforever.exe --list-games
 
 # Try the window with made-up games and a simulated session (nothing is saved or started)
 remoteplayforever.exe --demo
+
+# Experimental, this run only: share a non-Steam game's window instead of the desktop
+remoteplayforever.exe --window-stream --run "C:\Games\game.exe"
 ```
 
 ## Verifying a download
@@ -167,7 +172,7 @@ Get-FileHash .\RemotePlayForever-Setup-X.Y.Z.exe -Algorithm SHA256
 ## Limitations
 
 - Windows x64 with a running, signed-in Steam client.
-- A non-Steam game is shared as the **whole desktop**, not a single window.
+- A non-Steam game is shared as the **whole desktop**, not a single window (an experimental window-only mode is in Settings).
 - For a Steam game the app starts the game's default launch option. Picking another `.exe` from its folder (a mod loader, say) still starts the game through Steam.
 - It relies on Steam internals. A large client update may need a new release. Each session is logged to `%LOCALAPPDATA%\RemotePlayForever\launch.log`.
 - Antivirus false positives are possible, see the [FAQ](#faq).

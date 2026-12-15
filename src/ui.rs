@@ -124,7 +124,13 @@ impl UI {
     /// Launch a game with a Remote Play Together session and block until the session ends.
     pub fn launch_and_wait(config: &Config, target: &Path, args: &[String]) -> Result<()> {
         let inputs = config.guest_inputs(target);
-        let launch = start_launch(target, args, inputs, config.bitrate_mbps(target))?;
+        let launch = start_launch(
+            target,
+            args,
+            inputs,
+            config.bitrate_mbps(target),
+            config.window_stream,
+        )?;
 
         println!("\n{}", RULE.cyan());
         println!(

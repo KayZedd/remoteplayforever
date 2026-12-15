@@ -96,6 +96,8 @@ Dwa tryby uruchamiania, wybierane automatycznie:
 | Gra spoza Steama | Z jej `.exe`, z **overlayem Steama** (Shift+Tab, Steam Input, pady gości) | `480`, tylko jako etykieta; nic nie jest instalowane | **Cały Twój pulpit** |
 
 > Przy grze spoza Steama goście widzą cały pulpit. Zamknij prywatne okna przed wysłaniem linku.
+>
+> **Eksperymentalne:** Ustawienia > **Udostępniaj tylko okno gry spoza Steam** (albo `--window-stream`) pomija pulpit, a Steam przechwytuje grę przez nakładkę wczytaną do gry. Jeszcze niepotwierdzone: jeśli goście widzą czarny ekran albo brak obrazu, wyłącz to. `launch.log` pokazuje, czy nakładka się wczytała (`overlay: loaded ...`).
 
 Szczegóły techniczne (overlay w grach spoza Steama, odporność na aktualizacje, proces pomocniczy sesji) są w [angielskim README](README.md#how-it-works).
 
@@ -134,6 +136,9 @@ remoteplayforever.exe --list-games
 
 # Okno z przykładowymi grami i symulowaną sesją (nic nie jest zapisywane ani uruchamiane)
 remoteplayforever.exe --demo
+
+# Eksperymentalne, tylko na to uruchomienie: okno gry spoza Steama zamiast pulpitu
+remoteplayforever.exe --window-stream --run "C:\Games\game.exe"
 ```
 
 ## Weryfikacja pobranego pliku
@@ -153,7 +158,7 @@ Get-FileHash .\RemotePlayForever-Setup-X.Y.Z.exe -Algorithm SHA256
 ## Ograniczenia
 
 - Windows x64 z uruchomionym, zalogowanym klientem Steam.
-- Gra spoza Steama jest udostępniana jako **cały pulpit**, nie pojedyncze okno.
+- Gra spoza Steama jest udostępniana jako **cały pulpit**, nie pojedyncze okno (eksperymentalny tryb samego okna jest w Ustawieniach).
 - Gra ze Steama startuje z domyślną opcją uruchamiania. Wybranie innego `.exe` z jej folderu (np. loadera modów) i tak uruchamia grę przez Steam.
 - Aplikacja korzysta z wewnętrznych mechanizmów Steama. Duża aktualizacja klienta może wymagać nowego wydania. Każda sesja jest logowana do `%LOCALAPPDATA%\RemotePlayForever\launch.log`.
 - Możliwe fałszywe alarmy antywirusów, zobacz [FAQ](#faq).

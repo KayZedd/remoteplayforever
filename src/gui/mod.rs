@@ -1017,7 +1017,13 @@ impl Shell {
                 );
             Ok(demo::launch(self.plan_for(&path), name))
         } else {
-            start_launch(&path, &args, inputs, self.config.bitrate_mbps(&path))
+            start_launch(
+                &path,
+                &args,
+                inputs,
+                self.config.bitrate_mbps(&path),
+                self.config.window_stream,
+            )
         };
         match started {
             Ok(launch) => {

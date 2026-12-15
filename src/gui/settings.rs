@@ -218,6 +218,20 @@ impl Shell {
                     ))
                     .child(row(
                         tr(
+                            "Experimental: share only the game window for non-Steam games",
+                            "Eksperymentalne: udostępniaj tylko okno gry spoza Steam",
+                        ),
+                        Some(tr(
+                            "Steam captures the game through its overlay instead of streaming the whole desktop. If guests see a black screen, turn this off.",
+                            "Steam przechwytuje grę przez swoją nakładkę zamiast całego pulpitu. Jeśli goście widzą czarny ekran, wyłącz to.",
+                        )),
+                        switch("window-stream", config.window_stream, |c, v| {
+                            c.window_stream = v
+                        }),
+                        cx,
+                    ))
+                    .child(row(
+                        tr(
                             "Check GitHub for a new version on start",
                             "Przy starcie sprawdzaj na GitHubie, czy jest nowa wersja",
                         ),

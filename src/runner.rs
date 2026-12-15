@@ -85,8 +85,10 @@ impl LaunchPlan {
         }
     }
 
-    pub fn desktop_stream(&self) -> bool {
-        matches!(self, LaunchPlan::External)
+    /// Whether guests get the whole desktop: for a non-Steam game, unless `window_stream`
+    /// (experimental) asks Steam to capture the game through the overlay loaded into it.
+    pub fn desktop_stream(&self, window_stream: bool) -> bool {
+        matches!(self, LaunchPlan::External) && !window_stream
     }
 }
 
@@ -198,14 +200,31 @@ impl ActiveLaunch {
     }
 }
 
+/// Set by `--window-stream` for the whole run, on top of the setting.
+static FORCE_WINDOW_STREAM: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Share only a non-Steam game's window in every session of this run.
+pub fn force_window_stream(on: bool) {
+    FORCE_WINDOW_STREAM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `window_stream` from the settings, or forced by the command line.
+fn window_stream_wanted(setting: bool) -> bool {
+    setting || FORCE_WINDOW_STREAM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Start `target` and open a Remote Play Together session for it.
 /// `bitrate_mbps` is the host bitrate per guest; 0 keeps Steam's setting.
+/// `window_stream` is the experimental setting (see [`LaunchPlan::desktop_stream`]).
 pub fn start_launch(
     target: &Path,
     args: &[String],
     inputs: GuestInputs,
     bitrate_mbps: u32,
+    window_stream: bool,
 ) -> Result<ActiveLaunch> {
+    let window_stream = window_stream_wanted(window_stream);
     let target = clean_target_path(target);
     if !target.exists() {
         log(&format!(
@@ -241,6 +260,11 @@ pub fn start_launch(
         "start_launch: {:?} args={:?} plan={:?} inputs={:?}",
         target, args, plan, inputs
     ));
+    if plan == LaunchPlan::External && window_stream {
+        log(
+            "start_launch: experimental window stream: the desktop is not shared, Steam has to capture the game through its overlay",
+        );
+    }
 
     let (event_tx, events) = mpsc::channel();
     let (commands, command_rx) = mpsc::channel();
@@ -250,8 +274,11 @@ pub fn start_launch(
             &target,
             &args,
             plan,
-            inputs,
-            bitrate_mbps,
+            HostSetup {
+                inputs,
+                bitrate_mbps,
+                desktop_stream: plan.desktop_stream(window_stream),
+            },
             &event_tx,
             &command_rx,
         ) {
@@ -376,12 +403,18 @@ fn spawn_external(target: &Path, args: &[String]) -> Result<std::process::Child>
     })
 }
 
+/// How the session host process is started.
+struct HostSetup {
+    inputs: GuestInputs,
+    bitrate_mbps: u32,
+    desktop_stream: bool,
+}
+
 fn run_launch(
     target: &Path,
     args: &[String],
     plan: LaunchPlan,
-    inputs: GuestInputs,
-    bitrate_mbps: u32,
+    host: HostSetup,
     events: &Sender<HostEvent>,
     commands: &Receiver<HostCommand>,
 ) -> Result<()> {
@@ -449,9 +482,9 @@ fn run_launch(
 
     let mut session = Session::start(
         plan.session_appid(),
-        plan.desktop_stream(),
-        inputs,
-        bitrate_mbps,
+        host.desktop_stream,
+        host.inputs,
+        host.bitrate_mbps,
     )?;
     loop {
         loop {
@@ -610,13 +643,24 @@ mod tests {
         let plan = LaunchPlan::for_target(Path::new(r"C:\Windows\System32\notepad.exe"));
         assert_eq!(plan, LaunchPlan::External);
         assert_eq!(plan.session_appid(), NON_STEAM_SESSION_APPID);
-        assert!(plan.desktop_stream());
+        assert!(plan.desktop_stream(false));
+        assert!(!plan.desktop_stream(true), "experimental window stream");
+    }
+
+    #[test]
+    fn the_command_line_flag_forces_the_window_stream_on_top_of_the_setting() {
+        assert!(window_stream_wanted(true));
+        assert!(!window_stream_wanted(false));
+        force_window_stream(true);
+        assert!(window_stream_wanted(false));
+        force_window_stream(false);
     }
 
     #[test]
     fn plan_for_steam_app_uses_its_own_appid_and_game_capture() {
         let plan = LaunchPlan::SteamApp { appid: 312530 };
         assert_eq!(plan.session_appid(), 312530);
-        assert!(!plan.desktop_stream());
+        assert!(!plan.desktop_stream(false));
+        assert!(!plan.desktop_stream(true));
     }
 }

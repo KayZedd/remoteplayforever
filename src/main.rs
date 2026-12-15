@@ -46,6 +46,10 @@ struct Cli {
     #[arg(long)]
     list_games: bool,
 
+    /// Experimental: share only a non-Steam game's window instead of the whole desktop
+    #[arg(long)]
+    window_stream: bool,
+
     /// Open the window with made-up games and play-back sessions; nothing is saved or started
     #[arg(long)]
     demo: bool,
@@ -123,6 +127,8 @@ fn main() -> Result<()> {
     }
 
     let mut config = config::Config::load();
+    // For this run only: the flag is not written to the config.
+    runner::force_window_stream(cli.window_stream);
     i18n::set_language(config.language);
 
     // Helper processes are children of this same executable; they must not run the app startup below.

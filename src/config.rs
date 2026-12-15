@@ -121,6 +121,9 @@ pub struct Config {
     pub check_for_updates: bool,
     /// Hide the window to the notification area when a session starts
     pub hide_during_session: bool,
+    /// Experimental: share only the window of a non-Steam game (through the Steam overlay)
+    /// instead of the whole desktop
+    pub window_stream: bool,
     pub recent_games: Vec<RecentGame>,
     pub library_view: LibraryView,
     pub library_sort: LibrarySort,
@@ -147,6 +150,7 @@ impl Default for Config {
             copy_link_automatically: true,
             check_for_updates: true,
             hide_during_session: false,
+            window_stream: false,
             recent_games: Vec::new(),
             library_view: LibraryView::Grid,
             library_sort: LibrarySort::Recent,
