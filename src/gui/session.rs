@@ -65,6 +65,8 @@ impl SessionView {
                 )
                 .into();
             }
+            // The window keeps the friend list; see `Shell::poll_session`.
+            HostEvent::Friends(_) => {}
             HostEvent::Error(msg) => self.error = Some(msg),
             HostEvent::Stopped => self.status = tr("Session ended.", "Sesja zakończona.").into(),
         }

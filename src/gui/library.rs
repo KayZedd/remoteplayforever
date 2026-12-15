@@ -4,7 +4,7 @@ use super::{Shell, mono, muted_text};
 use crate::config::{GuestControllerMode, LibraryView, RecentGame};
 use crate::i18n::tr;
 use crate::runner::LaunchPlan;
-use crate::session::HostCommand;
+use crate::session::{HostCommand, Presence};
 use crate::steam::{Friend, SteamApp};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
@@ -946,17 +946,27 @@ impl Shell {
         let rows = shown.iter().enumerate().map(|(ix, friend)| {
             let invited = session.view.invited.contains(&friend.steam);
             let steam = friend.steam;
+            let presence = friend.presence.map(|p| {
+                let (color, text) = presence_label(p, &self.steam_apps, theme);
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().size_1p5().flex_none().rounded_full().bg(color))
+                    .child(div().min_w_0().truncate().child(text))
+            });
+            let offline = friend.presence == Some(Presence::Offline);
             h_flex()
                 .gap_2()
                 .py_1()
+                .when(offline, |this| this.opacity(0.55))
                 .child(avatar(friend, cx))
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .text_sm()
-                        .truncate()
-                        .child(friend.name.clone()),
+                        .child(div().text_sm().truncate().child(friend.name.clone()))
+                        .children(presence),
                 )
                 .child(
                     if invited {
@@ -1083,6 +1093,37 @@ impl Shell {
                     cx.notify();
                 }
             }))
+    }
+}
+
+/// Dot colour and text for a friend's presence; a game the host has installed is named.
+fn presence_label(
+    presence: Presence,
+    apps: &[SteamApp],
+    theme: &gpui_kit::component::Theme,
+) -> (Hsla, String) {
+    match presence {
+        Presence::InGame(appid) => {
+            let game = apps
+                .iter()
+                .find(|a| appid != 0 && a.appid == appid)
+                .map(|a| a.name.clone());
+            let text = match game {
+                Some(name) => format!("{}: {name}", tr("Playing", "Gra w")),
+                None => tr("In a game", "W grze").to_string(),
+            };
+            (theme.success, text)
+        }
+        Presence::Online => (theme.info, tr("Online", "Dostępny").to_string()),
+        Presence::Away => (theme.warning, tr("Away", "Zaraz wracam").to_string()),
+        Presence::Offline => (
+            theme.muted_foreground,
+            tr(
+                "Offline (the invite waits in chat)",
+                "Niedostępny (zaproszenie czeka na czacie)",
+            )
+            .to_string(),
+        ),
     }
 }
 

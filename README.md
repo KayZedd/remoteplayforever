@@ -44,7 +44,7 @@ Anything that starts from an `.exe` can be launched. Titles people actually play
 1. Start **Steam** and sign in.
 2. [Install](https://github.com/KayZedd/remoteplayforever/releases/latest) and run **RemotePlayForever**. Prefer no install? Grab `remoteplayforever-X.Y.Z-portable.exe` from the same page and run it from anywhere (no Start menu shortcut or right-click entry).
 3. In the **Library** pick a game or add any `.exe` with **Add game**, then press **Play with Remote Play Together** (or double-click the cover). The library is a grid of covers, taken from Steam's local library cache, with search, filters and a list view.
-4. Invite friends: pick them in **Invite Steam friends** next to the game (the invite lands in their Steam chat), open Steam's own invite window, or send the **guest link**, which is on your clipboard a few seconds after launch.
+4. Invite friends: pick them in **Invite Steam friends** next to the game, sorted by who is in game, online, away or offline (the invite lands in their Steam chat), open Steam's own invite window, or send the **guest link**, which is on your clipboard a few seconds after launch.
 5. Close the game or press **End session** to disconnect the guests.
 
 The session dock at the bottom of the window shows the link, an **Another guest** button (one link is for one person) and live switches for the guests' keyboard, mouse and controller.
@@ -86,7 +86,7 @@ Under **Settings > Streaming**, set the host bitrate per guest. The default **0*
 The app attaches to the running, signed-in Steam client through `steamclient64.dll` and calls its internal `IClientRemoteClientManager`, the same interface the Steam overlay uses for "Invite to Remote Play Together":
 
 1. `BCreateRemotePlayGroup(AppID)` creates a Remote Play Together group for the game.
-2. `BCreateRemotePlayInviteAndSession` creates a guest slot. With no SteamID it returns an **invite link**; with a friend's SteamID Steam sends the invite to that friend directly. The friend list is read from the signed-in account's `localconfig.vdf`.
+2. `BCreateRemotePlayInviteAndSession` creates a guest slot. With no SteamID it returns an **invite link**; with a friend's SteamID Steam sends the invite to that friend directly. During a session the friend list, with who is online or in game, comes from the Steam client's public `ISteamFriends` interface; before that, and if that interface does not answer as expected, names cached in the signed-in account's `localconfig.vdf` are shown.
 3. `SetPerUser{Keyboard,Mouse,Controller}InputEnabled` grants input to guests.
 4. `DisbandRemotePlayTogetherGroup` disconnects the guests when the game exits.
 

@@ -344,6 +344,10 @@ impl Shell {
         let (events, finished) = session.launch.poll();
         let changed = !events.is_empty() || finished;
         for event in events {
+            if let crate::session::HostEvent::Friends(list) = event {
+                self.friends = crate::steam::friends_from_host(list, self.steam_path.as_deref());
+                continue;
+            }
             if let Some(link) = session
                 .view
                 .apply(event, self.config.copy_link_automatically)

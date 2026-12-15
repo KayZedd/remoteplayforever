@@ -11,6 +11,7 @@ mod rpt;
 mod runner;
 mod session;
 mod steam;
+mod steam_friends;
 mod ui;
 mod update;
 

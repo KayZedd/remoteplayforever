@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::i18n::tr;
+use serde::{Deserialize, Serialize};
 
 /// Every protocol line the host prints starts with this, so log noise on stdout is ignored.
 pub const PREFIX: &str = "@RPT ";
@@ -27,6 +28,25 @@ pub struct GuestInputs {
     pub controller: bool,
 }
 
+/// What a friend is doing, as Steam reports it to the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Presence {
+    /// Playing a game (AppID; 0 for a non-Steam game).
+    InGame(u32),
+    Online,
+    Away,
+    Offline,
+}
+
+/// One of the signed-in user's Steam friends, from the Steam client itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendState {
+    /// SteamID64
+    pub steam: u64,
+    pub name: String,
+    pub presence: Presence,
+}
+
 /// Host -> parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
@@ -41,6 +61,8 @@ pub enum HostEvent {
     },
     /// Steam accepted an invite to this friend (SteamID64).
     Invited(u64),
+    /// The whole friend list, as the Steam client knows it now.
+    Friends(Vec<FriendState>),
     Error(String),
     Ready,
     Stopped,
@@ -74,6 +96,10 @@ impl HostEvent {
                 format!("PLAYER {slot} {steam} {}", one_line(name))
             }
             HostEvent::Invited(steam) => format!("INVITED {steam}"),
+            HostEvent::Friends(list) => format!(
+                "FRIENDS {}",
+                serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
+            ),
             HostEvent::Error(s) => format!("ERROR {}", one_line(s)),
             HostEvent::Ready => "READY".to_string(),
             HostEvent::Stopped => "STOPPED".to_string(),
@@ -96,6 +122,7 @@ impl HostEvent {
                 Some(HostEvent::Player { slot, steam, name })
             }
             "INVITED" => Some(HostEvent::Invited(rest.trim().parse().ok()?)),
+            "FRIENDS" => Some(HostEvent::Friends(serde_json::from_str(rest).ok()?)),
             "ERROR" => Some(HostEvent::Error(rest.to_string())),
             "MOTION_DISABLED" => Some(HostEvent::MotionDisabled),
             "READY" => Some(HostEvent::Ready),
@@ -250,6 +277,19 @@ mod tests {
                 name: "Player 2".into(),
             },
             HostEvent::Invited(76561198000000002),
+            HostEvent::Friends(vec![
+                FriendState {
+                    steam: 76561198000000003,
+                    name: "Zosia \"Z\"\nnew line".into(),
+                    presence: Presence::InGame(620),
+                },
+                FriendState {
+                    steam: 76561198000000004,
+                    name: String::new(),
+                    presence: Presence::Offline,
+                },
+            ]),
+            HostEvent::Friends(Vec::new()),
             HostEvent::Error("Steam is not running".into()),
             HostEvent::Ready,
             HostEvent::Stopped,
@@ -267,6 +307,8 @@ mod tests {
         assert_eq!(HostEvent::parse("@RPT WHATEVER 1"), None);
         assert_eq!(HostEvent::parse("@RPT INVITED"), None);
         assert_eq!(HostEvent::parse("@RPT INVITED bob"), None);
+        assert_eq!(HostEvent::parse("@RPT FRIENDS"), None);
+        assert_eq!(HostEvent::parse("@RPT FRIENDS [{\"steam\":1}]"), None);
     }
 
     #[test]

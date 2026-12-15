@@ -18,6 +18,7 @@ use crate::i18n::tr;
 use crate::runner::log;
 use crate::session::{GuestInputs, HostCommand, HostEvent, InputKind};
 use crate::steam::{STEAM_ID_BASE, vfn};
+use crate::steam_friends::{INDIVIDUAL_ACCOUNT_HIGH, SteamFriends};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::io::{BufRead, Write};
@@ -45,8 +46,9 @@ const REQUIRED_METHODS: [&str; 4] = [
     "BCreateRemotePlayInviteAndSession",
 ];
 
-const INDIVIDUAL_ACCOUNT_HIGH: u64 = 0x0110_0001;
 const MAX_CALLBACK_PAYLOAD: usize = 4096;
+/// How often the friend list (and who is online or in game) is read again during a session.
+const FRIENDS_REFRESH: Duration = Duration::from_secs(20);
 
 #[repr(C)]
 struct CallbackMsg {
@@ -241,6 +243,9 @@ struct Host {
     guest_connected: bool,
     overlay_refreshed: bool,
     bitrate_override: Option<BitrateOverride>,
+    friends: Option<SteamFriends>,
+    /// The friend list last sent to the window.
+    sent_friends: Option<Vec<crate::session::FriendState>>,
 }
 
 type SetBitrateFn = unsafe extern "C" fn(*mut c_void, i32);
@@ -385,7 +390,8 @@ impl Host {
                 )
                 .into());
             }
-            if connect_user(client, pipe) == 0 {
+            let user = connect_user(client, pipe);
+            if user == 0 {
                 return Err(tr(
                     "Nobody is signed in to Steam. Sign in and try again.",
                     "Brak zalogowanego użytkownika Steam. Zaloguj się w Steam.",
@@ -456,7 +462,30 @@ impl Host {
                 guest_connected: false,
                 overlay_refreshed: false,
                 bitrate_override: None,
+                friends: SteamFriends::open(client, user, pipe),
+                sent_friends: None,
             })
+        }
+    }
+
+    /// Send the friend list to the window when it changed since the last time.
+    fn publish_friends(&mut self) {
+        let Some(friends) = &self.friends else {
+            return;
+        };
+        match friends.list() {
+            Some(list) if self.sent_friends.as_ref() != Some(&list) => {
+                if self.sent_friends.is_none() {
+                    log(&format!("rpt: {} Steam friends", list.len()));
+                }
+                emit(HostEvent::Friends(list.clone()));
+                self.sent_friends = Some(list);
+            }
+            Some(_) => {}
+            None => {
+                log("rpt: ISteamFriends answers do not add up; keeping the cached friend list");
+                self.friends = None;
+            }
         }
     }
 
@@ -859,6 +888,7 @@ impl Host {
         let mut forward_motion = config.forward_motion;
         let mut motion: Option<crate::motion::Worker> = None;
         let mut last_publish = Instant::now();
+        let mut last_friends = Instant::now();
         loop {
             let callbacks = self.poll();
             let idle = callbacks.is_empty();
@@ -911,6 +941,10 @@ impl Host {
                     self.apply_inputs();
                 }
                 last_publish = Instant::now();
+            }
+            if last_friends.elapsed() > FRIENDS_REFRESH {
+                self.publish_friends();
+                last_friends = Instant::now();
             }
             if idle {
                 std::thread::sleep(Duration::from_millis(200));
@@ -1004,6 +1038,7 @@ pub fn run_host(
     ));
     host.add_guest_link();
     host.show_overlay();
+    host.publish_friends();
     emit(HostEvent::Ready);
 
     host.run(commands, config);

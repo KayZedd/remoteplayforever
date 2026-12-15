@@ -530,6 +530,32 @@ pub struct Friend {
     pub name: String,
     /// Steam's cached avatar picture, when it has one.
     pub avatar: Option<PathBuf>,
+    /// From the Steam client during a session; `None` for the list read from disk.
+    pub presence: Option<crate::session::Presence>,
+}
+
+/// Steam's cached avatar for `steam` (a SteamID64), if there is one.
+fn avatar_path(steam_path: &Path, steam: u64) -> Option<PathBuf> {
+    let avatar = steam_path
+        .join("config")
+        .join("avatarcache")
+        .join(format!("{steam}.png"));
+    avatar.is_file().then_some(avatar)
+}
+
+/// The friend list the session host read from the Steam client, with cached avatars.
+pub fn friends_from_host(
+    list: Vec<crate::session::FriendState>,
+    steam_path: Option<&Path>,
+) -> Vec<Friend> {
+    list.into_iter()
+        .map(|f| Friend {
+            avatar: steam_path.and_then(|p| avatar_path(p, f.steam)),
+            steam: f.steam,
+            name: f.name,
+            presence: Some(f.presence),
+        })
+        .collect()
 }
 
 /// The signed-in user's Steam friends, by name, as the client last saved them in localconfig.vdf.
@@ -550,16 +576,15 @@ pub fn friends() -> Vec<Friend> {
     let Ok(bytes) = std::fs::read(&path) else {
         return Vec::new();
     };
-    let avatars = steam.steam_path.join("config").join("avatarcache");
     parse_friends(&String::from_utf8_lossy(&bytes), account)
         .into_iter()
         .map(|(id, name)| {
-            let steam = STEAM_ID_BASE + u64::from(id);
-            let avatar = avatars.join(format!("{steam}.png"));
+            let id64 = STEAM_ID_BASE + u64::from(id);
             Friend {
-                steam,
+                steam: id64,
                 name,
-                avatar: avatar.is_file().then_some(avatar),
+                avatar: avatar_path(&steam.steam_path, id64),
+                presence: None,
             }
         })
         .collect()

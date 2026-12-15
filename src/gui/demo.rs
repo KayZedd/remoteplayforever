@@ -4,7 +4,7 @@
 use crate::config::{Config, RecentGame, format_utc};
 use crate::i18n::tr;
 use crate::runner::{ActiveLaunch, LaunchPlan};
-use crate::session::HostEvent;
+use crate::session::{FriendState, HostEvent, Presence};
 use crate::steam::{Friend, STEAM_ID_BASE, SteamApp};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -150,15 +150,37 @@ pub fn unplayed_others() -> Vec<RecentGame> {
         .collect()
 }
 
-/// Made-up Steam friends for the invite list, without cached avatars.
+/// Made-up Steam friends, as the list read from disk: names only.
 pub fn friends() -> Vec<Friend> {
+    friend_states()
+        .into_iter()
+        .map(|f| Friend {
+            steam: f.steam,
+            name: f.name,
+            avatar: None,
+            presence: None,
+        })
+        .collect()
+}
+
+/// The same friends as the session host reports them, with presence.
+fn friend_states() -> Vec<FriendState> {
+    let presences = [
+        Presence::Online,
+        Presence::Offline,
+        Presence::InGame(3_100_010),
+        Presence::Away,
+        Presence::Online,
+        Presence::Offline,
+    ];
     ["Bartek", "Igor", "Marta", "Ola", "Szymon", "Zosia"]
         .iter()
+        .zip(presences)
         .zip(100..)
-        .map(|(name, id)| Friend {
+        .map(|((name, presence), id)| FriendState {
             steam: STEAM_ID_BASE + id,
             name: (*name).into(),
-            avatar: None,
+            presence,
         })
         .collect()
 }
@@ -201,7 +223,11 @@ pub fn launch(plan: LaunchPlan, game_name: String) -> ActiveLaunch {
                 .into(),
             ),
         ),
-        (s(100), HostEvent::Ready),
+        (
+            s(100),
+            HostEvent::Friends(crate::steam_friends::sorted(friend_states())),
+        ),
+        (s(0), HostEvent::Ready),
         (s(500), HostEvent::Link(link(1))),
         (s(4000), HostEvent::GuestConnected),
         (
