@@ -68,12 +68,64 @@ fn section(title: &'static str, cx: &App) -> Div {
 }
 
 /// A setting row: label and help text on the left, control on the right.
+/// How window-only streaming works and where it stops, shown behind the "?" next to its switch.
+/// Kept in step with docs/STEAM_INTERNALS.md.
+const WINDOW_STREAM_DETAILS_EN: &str = "The game starts with Steam's overlay as Spacewar (AppID 480) and the Remote Play group is made for the same id, so Steam captures that game's window instead of the desktop.\n\n\
+         Guests see the game named Spacewar.\n\
+         The game must draw with DirectX, OpenGL or Vulkan; anti-cheat that blocks the overlay stops it.\n\
+         While the game is minimized, guests see Steam's placeholder picture.\n\
+         Steam games always stream only their window; this switch does not change them.";
+const WINDOW_STREAM_DETAILS_PL: &str = "Gra startuje z nakładką Steama jako Spacewar (AppID 480), a grupa Remote Play powstaje dla tego samego ID, więc Steam przechwytuje okno tej gry zamiast pulpitu.\n\n\
+         Goście widzą nazwę gry Spacewar.\n\
+         Gra musi rysować przez DirectX, OpenGL albo Vulkan; anty-cheat blokujący nakładkę to uniemożliwia.\n\
+         Gdy gra jest zminimalizowana, goście widzą planszę zastępczą Steama.\n\
+         Gry ze Steama zawsze udostępniają tylko swoje okno; ten przełącznik ich nie zmienia.";
+
 fn row(
     label: &'static str,
     help: Option<&'static str>,
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    row_with_details(label, help, None, control, cx)
+}
+
+/// A "?" after a setting's label that shows `text` on hover: room for how a setting works
+/// without making the row itself long.
+fn details_mark(id: &'static str, text: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .flex_none()
+        .size_4()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.muted_foreground)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .cursor_default()
+        .child("?")
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+        })
+}
+
+fn row_with_details(
+    label: &'static str,
+    help: Option<&'static str>,
+    details: Option<(&'static str, &'static str)>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let label = h_flex()
+        .gap_1p5()
+        .child(div().text_sm().child(label))
+        .when_some(details, |this, (id, text)| {
+            this.child(details_mark(id, text, cx))
+        });
     h_flex()
         .gap_6()
         .px_5()
@@ -84,7 +136,7 @@ fn row(
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().text_sm().child(label))
+                .child(label)
                 .when_some(help, |this, help| {
                     this.child(muted_text(help, cx).text_xs())
                 }),
@@ -216,7 +268,7 @@ impl Shell {
                         }),
                         cx,
                     ))
-                    .child(row(
+                    .child(row_with_details(
                         tr(
                             "Experimental: share only the game window for non-Steam games",
                             "Eksperymentalne: udostępniaj tylko okno gry spoza Steam",
@@ -225,6 +277,7 @@ impl Shell {
                             "Steam captures the game through its overlay instead of streaming the whole desktop. If guests see a black screen, turn this off.",
                             "Steam przechwytuje grę przez swoją nakładkę zamiast całego pulpitu. Jeśli goście widzą czarny ekran, wyłącz to.",
                         )),
+                        Some(("window-stream-details", tr(WINDOW_STREAM_DETAILS_EN, WINDOW_STREAM_DETAILS_PL))),
                         switch("window-stream", config.window_stream, |c, v| {
                             c.window_stream = v
                         }),
@@ -419,6 +472,21 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn the_window_stream_details_say_the_same_in_both_languages() {
+        let lines = |t: &'static str| t.lines().map(str::trim).collect::<Vec<_>>();
+        let (en, pl) = (
+            lines(WINDOW_STREAM_DETAILS_EN),
+            lines(WINDOW_STREAM_DETAILS_PL),
+        );
+        assert_eq!(en.len(), pl.len());
+        for (e, p) in en.iter().zip(&pl) {
+            assert_eq!(e.is_empty(), p.is_empty(), "{e} / {p}");
+            assert_eq!(e.contains("480"), p.contains("480"), "{e} / {p}");
+            assert_eq!(e.contains("Spacewar"), p.contains("Spacewar"), "{e} / {p}");
+        }
+    }
 
     #[test]
     fn an_empty_game_bitrate_follows_the_global_one() {
