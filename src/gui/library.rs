@@ -33,8 +33,10 @@ pub struct Entry {
     pub args: Vec<String>,
     /// UTC timestamp of the last launch from this app; `None` if never launched here.
     pub last_played: Option<String>,
-    /// Cover art from Steam's local library cache; `None` draws a generated cover.
+    /// Cover art (see `Shell::refresh_entries`); `None` draws a generated cover.
     pub cover: Option<PathBuf>,
+    /// The executable's own icon, drawn on the generated cover.
+    pub icon: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,7 @@ pub fn build_entries(
             args: game.args.clone(),
             last_played: (!game.last_played.is_empty()).then(|| game.last_played.clone()),
             cover: None,
+            icon: None,
         });
     }
 
@@ -111,6 +114,7 @@ pub fn build_entries(
             args: Vec::new(),
             last_played: None,
             cover: None,
+            icon: None,
         })
         .collect();
     rest.sort_by_key(|e| e.name.to_lowercase());
@@ -145,8 +149,12 @@ pub fn tile_hue(name: &str) -> f32 {
 /// A tinted square with the game's initials, `size` pixels wide.
 fn game_tile(name: &str, size: f32, cx: &App) -> Div {
     let theme = cx.theme();
+    initials_tile(name, size, theme.mode.is_dark(), theme.radius)
+}
+
+fn initials_tile(name: &str, size: f32, dark: bool, radius: Pixels) -> Div {
     let hue = tile_hue(name);
-    let (bg, fg) = if theme.mode.is_dark() {
+    let (bg, fg) = if dark {
         (hsla(hue, 0.45, 0.24, 1.), hsla(hue, 0.7, 0.82, 1.))
     } else {
         (hsla(hue, 0.7, 0.9, 1.), hsla(hue, 0.6, 0.3, 1.))
@@ -157,13 +165,28 @@ fn game_tile(name: &str, size: f32, cx: &App) -> Div {
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(theme.radius)
+        .rounded(radius)
         .bg(bg)
         .text_color(fg)
         .font_semibold()
         .when(size >= 40., |d| d.text_base())
         .when(size < 40., |d| d.text_xs())
         .child(initials(name))
+}
+
+/// The list view's square: the executable's icon when there is one, else the initials tile.
+fn entry_tile(entry: &Entry, size: f32, cx: &App) -> Div {
+    let Some(icon) = entry.icon.clone() else {
+        return game_tile(&entry.name, size, cx);
+    };
+    let theme = cx.theme();
+    let (name, dark, radius) = (entry.name.clone(), theme.mode.is_dark(), theme.radius);
+    div().flex_none().size(px(size)).child(
+        img(icon)
+            .size_full()
+            .object_fit(ObjectFit::Contain)
+            .with_fallback(move || initials_tile(&name, size, dark, radius).into_any_element()),
+    )
 }
 
 /// Width of a grid card's cover; covers are 2:3 portrait like Steam's library art.
@@ -176,7 +199,7 @@ const VIEWS: [(LibraryView, IconName, &str); 2] = [
 
 /// Generated portrait art for a game without a cached cover: a gradient in the game's hue,
 /// its initials and its name.
-fn generated_cover(name: &str, width: f32, dark: bool) -> Div {
+fn generated_cover(name: &str, icon: Option<PathBuf>, width: f32, dark: bool) -> Div {
     let hue = tile_hue(name);
     let (top, bottom, fg) = if dark {
         (
@@ -201,13 +224,29 @@ fn generated_cover(name: &str, width: f32, dark: bool) -> Div {
             linear_color_stop(bottom, 1.),
         ))
         .text_color(fg)
-        .child(
-            div()
+        .child(match icon {
+            Some(icon) => {
+                let initials_text = initials(name);
+                let size = width / 2.4;
+                img(icon)
+                    .size(px(size))
+                    .object_fit(ObjectFit::Contain)
+                    .with_fallback(move || {
+                        div()
+                            .font_semibold()
+                            .text_size(px(size / 1.3))
+                            .child(initials_text.clone())
+                            .into_any_element()
+                    })
+                    .into_any_element()
+            }
+            None => div()
                 .font_semibold()
                 .text_size(px(width / 3.2))
                 .line_height(px(width / 2.8))
-                .child(initials(name)),
-        )
+                .child(initials(name))
+                .into_any_element(),
+        })
         .child(
             div()
                 .font_medium()
@@ -222,13 +261,16 @@ fn cover(entry: &Entry, width: f32, cx: &App) -> Div {
     let theme = cx.theme();
     let dark = theme.mode.is_dark();
     let name = entry.name.clone();
+    let icon = entry.icon.clone();
     let art = match &entry.cover {
         Some(path) => img(path.clone())
             .size_full()
             .object_fit(ObjectFit::Cover)
-            .with_fallback(move || generated_cover(&name, width, dark).into_any_element())
+            .with_fallback(move || {
+                generated_cover(&name, icon.clone(), width, dark).into_any_element()
+            })
             .into_any_element(),
-        None => generated_cover(&name, width, dark).into_any_element(),
+        None => generated_cover(&name, icon, width, dark).into_any_element(),
     };
     div()
         .flex_none()
@@ -601,7 +643,7 @@ impl Shell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_game(&path, &args, window, cx);
             }))
-            .child(game_tile(&entry.name, 32., cx))
+            .child(entry_tile(entry, 32., cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -924,6 +966,40 @@ impl Shell {
                     || tr("Never from this app", "Jeszcze nie z tej aplikacji").to_string(),
                     |when| format!("{when} UTC"),
                 );
+                let picked_cover = self
+                    .config
+                    .game(&entry.path)
+                    .is_some_and(|g| g.cover.is_some());
+                let pick_path = entry.path.clone();
+                let reset_path = entry.path.clone();
+                let cover_buttons = h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        Button::new("pick-cover")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Palette)
+                            .label(tr("Change cover", "Zmień okładkę"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick_cover(&pick_path, cx);
+                            })),
+                    )
+                    .when(picked_cover, |this| {
+                        this.child(
+                            Button::new("reset-cover")
+                                .ghost()
+                                .xsmall()
+                                .label(tr("Automatic", "Automatyczna"))
+                                .tooltip(tr(
+                                    "Use the Steam artwork or the game's icon again.",
+                                    "Wróć do grafiki ze Steam albo ikony gry.",
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reset_cover(&reset_path, cx);
+                                })),
+                        )
+                    });
                 let details = v_flex()
                     .gap_2()
                     .child(detail_row(tr("Source", "Źródło"), source_text, &theme))
@@ -962,7 +1038,8 @@ impl Shell {
                                     .child(
                                         div().text_lg().font_semibold().child(entry.name.clone()),
                                     )
-                                    .child(h_flex().child(source_tag)),
+                                    .child(h_flex().child(source_tag))
+                                    .child(cover_buttons),
                             ),
                     )
                     .child(launch)

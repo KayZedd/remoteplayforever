@@ -43,7 +43,7 @@ Anything that starts from an `.exe` can be launched. Titles people actually play
 
 1. Start **Steam** and sign in.
 2. [Install](https://github.com/KayZedd/remoteplayforever/releases/latest) and run **RemotePlayForever**. Prefer no install? Grab `remoteplayforever-X.Y.Z-portable.exe` from the same page and run it from anywhere (no Start menu shortcut or right-click entry).
-3. In the **Library** pick a game or add any `.exe` with **Add game**, then press **Play with Remote Play Together** (or double-click the cover). The library is a grid of covers, taken from Steam's local library cache, with search, filters and a list view.
+3. In the **Library** pick a game or add any `.exe` with **Add game**, then press **Play with Remote Play Together** (or double-click the cover). The library is a grid of covers with search, filters and a list view. A cover is the picture you pick with **Change cover**, else the custom artwork set in Steam (also for non-Steam games added to Steam), else Steam's library cache; a game with none shows its own icon.
 4. Invite friends: pick them in **Invite Steam friends** next to the game, sorted by who is in game, online, away or offline (the invite lands in their Steam chat), open Steam's own invite window, or send the **guest link**, which is on your clipboard a few seconds after launch.
 5. Close the game or press **End session** to disconnect the guests.
 

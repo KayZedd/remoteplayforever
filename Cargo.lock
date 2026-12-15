@@ -5768,6 +5768,7 @@ dependencies = [
  "crc32fast",
  "gpui-kit",
  "libloading",
+ "png",
  "rfd",
  "rust-embed",
  "serde",

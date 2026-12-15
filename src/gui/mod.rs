@@ -47,6 +47,30 @@ enum Page {
 }
 
 /// Whether a game file is there: on disk, or in the demo library when `demo` is set.
+/// A game's cover, in order: the picture the user picked here, the custom artwork set in Steam
+/// (for a non-Steam game, through its Steam shortcut), Steam's cached library art.
+fn resolve_cover(
+    entry: &Entry,
+    config: &Config,
+    steam_path: Option<&Path>,
+    users: &[PathBuf],
+    shortcuts: &[crate::steam_art::Shortcut],
+) -> Option<PathBuf> {
+    let picked = config
+        .game(&entry.path)
+        .and_then(|g| g.cover.clone())
+        .filter(|p| p.is_file());
+    if picked.is_some() {
+        return picked;
+    }
+    match entry.source {
+        library::Source::Steam { appid } => crate::steam_art::grid_cover(users, appid)
+            .or_else(|| steam_path.and_then(|s| crate::steam::library_cover(s, appid))),
+        library::Source::Custom => crate::steam_art::shortcut_appid(shortcuts, &entry.path)
+            .and_then(|appid| crate::steam_art::grid_cover(users, appid)),
+    }
+}
+
 fn game_exists(demo: Option<&[PathBuf]>, path: &Path) -> bool {
     demo.is_some_and(|known| known.iter().any(|k| library::same_path(k, path))) || path.is_file()
 }
@@ -407,13 +431,51 @@ impl Shell {
         self.entries = library::build_entries(&self.config.recent_games, &self.steam_apps, |p| {
             game_exists(demo, p)
         });
-        if let Some(steam) = &self.steam_path {
-            for entry in &mut self.entries {
-                if let library::Source::Steam { appid } = entry.source {
-                    entry.cover = crate::steam::library_cover(steam, appid);
-                }
+        let users = self.steam_path.as_deref().map_or_else(Vec::new, |steam| {
+            crate::steam_art::user_dirs(steam, crate::steam::active_user())
+        });
+        let shortcuts = crate::steam_art::shortcuts(&users);
+        let icons = Config::config_path().parent().map(|dir| dir.join("icons"));
+        for entry in &mut self.entries {
+            entry.cover = resolve_cover(
+                entry,
+                &self.config,
+                self.steam_path.as_deref(),
+                &users,
+                &shortcuts,
+            );
+            // Demo games have no files to take an icon from.
+            if entry.cover.is_none() && demo.is_none() {
+                entry.icon = icons
+                    .as_deref()
+                    .and_then(|dir| crate::exe_icon::cached(&entry.path, dir));
             }
         }
+    }
+
+    /// Let the user pick a picture as the cover of the game at `path`.
+    pub(super) fn pick_cover(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let picked = rfd::FileDialog::new()
+            .add_filter(
+                tr("Images (*.png, *.jpg)", "Obrazy (*.png, *.jpg)"),
+                &["png", "jpg", "jpeg"],
+            )
+            .set_title(tr("Pick a cover picture", "Wybierz obraz okładki"))
+            .pick_file();
+        if let Some(picture) = picked {
+            self.config.edit_game(path, |g| g.cover = Some(picture));
+            self.save_config();
+            self.refresh_entries();
+            cx.notify();
+        }
+    }
+
+    /// Go back to the cover found automatically.
+    pub(super) fn reset_cover(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.config.edit_game(path, |g| g.cover = None);
+        self.save_config();
+        self.refresh_entries();
+        cx.notify();
     }
 
     fn game_exists(&self, path: &Path) -> bool {
@@ -914,6 +976,61 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn covers_come_from_the_pick_then_steam_artwork_then_the_library_cache() {
+        let root = std::env::temp_dir().join(format!("rpf-covers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let user = root.join("userdata").join("7");
+        let grid = user.join("config").join("grid");
+        let cache = root.join("appcache").join("librarycache");
+        std::fs::create_dir_all(&grid).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let write = |p: &Path| std::fs::write(p, b"x").unwrap();
+        write(&cache.join("10_library_600x900.jpg"));
+        write(&cache.join("20_library_600x900.jpg"));
+        write(&grid.join("20p.png"));
+        write(&grid.join("3000000000p.jpg"));
+        let picked = root.join("mine.png");
+        write(&picked);
+
+        let entry = |path: &str, source| Entry {
+            name: "g".into(),
+            path: PathBuf::from(path),
+            source,
+            args: Vec::new(),
+            last_played: None,
+            cover: None,
+            icon: None,
+        };
+        let users = vec![user.clone()];
+        let shortcuts = vec![crate::steam_art::Shortcut {
+            appid: 3_000_000_000,
+            exe: PathBuf::from(r"C:\Emu\emu.exe"),
+        }];
+        let mut config = Config::default();
+        let cover =
+            |e: &Entry, config: &Config| resolve_cover(e, config, Some(&root), &users, &shortcuts);
+
+        let steam10 = entry(r"C:\S\ten.exe", library::Source::Steam { appid: 10 });
+        let steam20 = entry(r"C:\S\twenty.exe", library::Source::Steam { appid: 20 });
+        let emu = entry(r"c:\emu\EMU.exe", library::Source::Custom);
+        let other = entry(r"C:\x.exe", library::Source::Custom);
+        assert_eq!(
+            cover(&steam10, &config),
+            Some(cache.join("10_library_600x900.jpg"))
+        );
+        assert_eq!(cover(&steam20, &config), Some(grid.join("20p.png")));
+        assert_eq!(cover(&emu, &config), Some(grid.join("3000000000p.jpg")));
+        assert_eq!(cover(&other, &config), None);
+
+        config.edit_game(&steam20.path, |g| g.cover = Some(picked.clone()));
+        config.edit_game(&other.path, |g| g.cover = Some(root.join("gone.png")));
+        assert_eq!(cover(&steam20, &config), Some(picked));
+        // A picked picture that was deleted falls back to what is found.
+        assert_eq!(cover(&other, &config), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
         list.iter().map(PathBuf::from).collect()

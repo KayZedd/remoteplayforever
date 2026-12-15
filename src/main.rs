@@ -2,6 +2,7 @@
 
 mod compat;
 mod config;
+mod exe_icon;
 mod gui;
 mod i18n;
 mod installer;
@@ -11,6 +12,7 @@ mod rpt;
 mod runner;
 mod session;
 mod steam;
+mod steam_art;
 mod steam_friends;
 mod ui;
 mod update;
