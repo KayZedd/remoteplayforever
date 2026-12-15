@@ -427,9 +427,9 @@ impl Shell {
                                     .small()
                                     .icon(IconName::Trash)
                                     .label(tr("Clear recent games", "Wyczyść ostatnio uruchamiane"))
-                                    .disabled(self.config.recent_games.is_empty())
+                                    .disabled(!self.config.has_recent())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.config.recent_games.clear();
+                                        this.config.clear_recent();
                                         this.save_config();
                                         this.refresh_entries();
                                         cx.notify();

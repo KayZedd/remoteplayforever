@@ -40,6 +40,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - The session host no longer calls `GetPerUserInputSettings`. Steam refuses it from another process, and the call left the host hung on the next guest input change: **End session** did nothing and Steam's bitrate stayed at the session's value. Input permissions are written on every heartbeat, as before.
+- **Add game** and dropping an `.exe` on the window put the game in the library (not played yet) and select it; before, the game only showed up after its first launch. The list of non-Steam games is no longer cut at 15, which dropped the oldest from the library, and **Clear recent games** forgets launch times instead of removing the games.
 - **Add game**, **Browse...** and **Change cover** no longer crash the app on Windows. The file picker opens without blocking the window, and a second click while it is open does nothing.
 - `cargo test` no longer writes made-up games and bitrates into the user's `launch.log`, whose end goes into diagnostic reports.
 - A window-only session could still share the whole desktop when an earlier session ended without turning desktop sharing back off: Steam keeps that switch for the whole client, so every session now sets it at start.

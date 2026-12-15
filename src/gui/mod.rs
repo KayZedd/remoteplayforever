@@ -967,6 +967,58 @@ impl Shell {
         }
     }
 
+    /// Put a picked or dropped executable in the library, select it and scroll to it. The
+    /// filter and search are reset when they would hide it.
+    fn add_to_library(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let added = self.config.add_game(path);
+        if added {
+            self.save_config();
+            self.refresh_entries();
+        }
+        let shown_now = |this: &Self, query: &str| {
+            library::visible(&this.entries, this.filter, query)
+                .iter()
+                .position(|e| library::same_path(&e.path, path))
+        };
+        let query = self.search_input.read(cx).value().to_string();
+        if shown_now(self, &query).is_none() {
+            self.filter = Filter::All;
+            self.search_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.page = Page::Library;
+        let args = self
+            .entries
+            .iter()
+            .find(|e| library::same_path(&e.path, path))
+            .map(|e| e.args.join(" "))
+            .unwrap_or_default();
+        self.select_game(path, &args, window, cx);
+        if let Some(ix) = shown_now(self, "") {
+            self.library_scroll.scroll_to_item(ix);
+        }
+        let name = self
+            .entries
+            .iter()
+            .find(|e| library::same_path(&e.path, path))
+            .map_or_else(|| path.display().to_string(), |e| e.name.clone());
+        self.notice = Some((
+            if added {
+                format!(
+                    "{}: {name}",
+                    tr("Added to the library", "Dodano do biblioteki")
+                )
+            } else {
+                format!(
+                    "{}: {name}",
+                    tr("Already in the library", "Już jest w bibliotece")
+                )
+            },
+            false,
+        ));
+        cx.notify();
+    }
+
     /// Select the game next to the selected one, as laid out on screen, and scroll to it.
     fn move_selection(&mut self, dir: nav::Dir, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search_input.read(cx).value().to_string();
@@ -1001,7 +1053,7 @@ impl Shell {
                 "Wybierz plik wykonywalny gry (.exe)",
             ));
         self.pick_file(dialog, window, cx, |this, path, window, cx| {
-            this.select_game(&path, "", window, cx);
+            this.add_to_library(&path, window, cx);
         });
     }
 
@@ -1130,13 +1182,10 @@ impl Shell {
         );
     }
 
-    /// Dropping a game's .exe on the window selects it in the launch panel.
+    /// Dropping a game's .exe on the window adds it to the library and selects it.
     fn handle_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         match dropped_executable(paths.paths().iter().cloned()) {
-            Some(path) => {
-                self.page = Page::Library;
-                self.select_game(&path, "", window, cx);
-            }
+            Some(path) => self.add_to_library(&path, window, cx),
             None => {
                 self.notice = Some((
                     tr(

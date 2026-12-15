@@ -300,31 +300,49 @@ impl Config {
     }
 
     /// Put `path` on top of the recent games. Only in memory: the caller saves.
+    ///
+    /// The list is not capped: it is also the library's list of non-Steam games, and a cap
+    /// would drop the oldest of them from the library.
     pub fn add_recent(&mut self, path: &Path, args: &[String]) {
-        let path_buf = path.to_path_buf();
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Game")
-            .to_string();
-
-        let now = chrono_now();
-
         self.forget(path);
-
         self.recent_games.insert(
             0,
             RecentGame {
-                name,
-                path: path_buf,
+                name: game_name(path),
+                path: path.to_path_buf(),
                 args: args.to_vec(),
-                last_played: now,
+                last_played: chrono_now(),
             },
         );
+    }
 
-        // Limit to 15 recent games
-        if self.recent_games.len() > 15 {
-            self.recent_games.truncate(15);
+    /// Add `path` to the library without launching it: on top, never played. `false` when it
+    /// is there already (case ignored), which leaves its entry as it was. Only in memory.
+    pub fn add_game(&mut self, path: &Path) -> bool {
+        if self.recent_games.iter().any(|g| same_path(&g.path, path)) {
+            return false;
+        }
+        self.recent_games.insert(
+            0,
+            RecentGame {
+                name: game_name(path),
+                path: path.to_path_buf(),
+                args: Vec::new(),
+                last_played: String::new(),
+            },
+        );
+        true
+    }
+
+    /// Whether any game was launched from this app (as far as the list remembers).
+    pub fn has_recent(&self) -> bool {
+        self.recent_games.iter().any(|g| !g.last_played.is_empty())
+    }
+
+    /// Forget when games were launched; they stay in the library. Only in memory.
+    pub fn clear_recent(&mut self) {
+        for game in &mut self.recent_games {
+            game.last_played.clear();
         }
     }
 
@@ -418,6 +436,14 @@ impl Config {
 /// An argument line with single spaces, as launches split it.
 pub fn normalize_args(args: &str) -> String {
     args.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The name a non-Steam game is listed under: its file name without `.exe`.
+fn game_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Game")
+        .to_string()
 }
 
 /// Windows paths compare case-insensitively.
@@ -559,6 +585,51 @@ mod tests {
             ]
         );
         assert_eq!(cfg.recent_games[0].args, ["-x"]);
+    }
+
+    #[test]
+    fn an_added_game_joins_the_library_unplayed_and_only_once() {
+        let mut cfg = Config::default();
+        cfg.add_recent(Path::new(r"C:\Games\old.exe"), &[]);
+        assert!(cfg.add_game(Path::new(r"C:\Games\New Game.exe")));
+        assert!(!cfg.add_game(Path::new(r"c:\games\new game.EXE")));
+        assert!(!cfg.add_game(Path::new(r"C:\GAMES\OLD.exe")));
+        let first = &cfg.recent_games[0];
+        assert_eq!(first.name, "New Game");
+        assert_eq!(first.last_played, "", "added, not played");
+        assert_eq!(cfg.recent_games.len(), 2);
+        assert!(
+            !cfg.recent_games[1].last_played.is_empty(),
+            "keeps its launch"
+        );
+    }
+
+    #[test]
+    fn clearing_recent_games_keeps_them_in_the_library() {
+        let mut cfg = Config::default();
+        cfg.add_recent(Path::new(r"C:\Games\a.exe"), &["-w".into()]);
+        cfg.add_game(Path::new(r"C:\Games\b.exe"));
+        assert!(cfg.has_recent());
+        cfg.clear_recent();
+        assert!(!cfg.has_recent());
+        assert_eq!(cfg.recent_games.len(), 2);
+        assert!(cfg.recent_games.iter().all(|g| g.last_played.is_empty()));
+        assert_eq!(cfg.recent_games[1].args, ["-w"], "saved arguments stay");
+    }
+
+    #[test]
+    fn launching_many_games_keeps_every_game_in_the_library() {
+        let mut cfg = Config::default();
+        assert!(cfg.add_game(Path::new(r"C:\Games\added.exe")));
+        for i in 0..20 {
+            cfg.add_recent(Path::new(&format!(r"C:\Games\g{i}.exe")), &[]);
+        }
+        assert_eq!(cfg.recent_games.len(), 21);
+        assert!(
+            cfg.recent_games
+                .iter()
+                .any(|g| g.path == Path::new(r"C:\Games\added.exe"))
+        );
     }
 
     #[test]
