@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
 ### Added
 - Pads row in the session dock: shows who holds gamepad slots 1-4 and swaps two slots on two clicks, the way dragging a controller works in Steam's Remote Play Together window. Shown while guests may use controllers.
 - New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
@@ -69,6 +71,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - First release: Remote Play Together sessions for Steam and non-Steam games, Steam overlay launcher for non-Steam games, guest links, live guest keyboard / mouse / controller switches, English and Polish interface, Inno Setup installer.
 
-[Unreleased]: https://github.com/KayZedd/remoteplayforever/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/KayZedd/remoteplayforever/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/KayZedd/remoteplayforever/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/KayZedd/remoteplayforever/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/KayZedd/remoteplayforever/releases/tag/v0.1.0

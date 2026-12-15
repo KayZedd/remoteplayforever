@@ -1,5 +1,5 @@
 #define MyAppName "RemotePlayForever"
-#define MyAppVersion "0.1.1"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "RemotePlayForever"
 #define MyAppURL "https://github.com/KayZedd/remoteplayforever"
 #define MyAppExeName "remoteplayforever.exe"
