@@ -83,6 +83,14 @@ pub struct ActiveSession {
     pub controller: bool,
     /// The next link goes to the clipboard whatever the setting says (asked by the hotkey).
     pub copy_next_link: bool,
+    /// The launched executable, for the session history.
+    pub path: std::path::PathBuf,
+    /// When the session went live (seconds since 1970); `None` until then.
+    pub live_since: Option<u64>,
+    /// Everyone who joined, for the session history.
+    pub players: Vec<crate::config::SessionGuest>,
+    /// Friends (SteamID64) to invite as soon as the session is live ("Play again").
+    pub pending_invites: Vec<u64>,
 }
 
 impl ActiveSession {

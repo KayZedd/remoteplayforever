@@ -155,6 +155,33 @@ pub fn play_time(minutes: u64) -> Option<String> {
     }
 }
 
+/// One past session as a line: when, how long, with whom.
+pub fn session_line(record: &crate::config::SessionRecord) -> String {
+    let when = crate::config::format_utc(record.started);
+    let length = play_time(record.minutes).unwrap_or_else(|| "<1 min".into());
+    let who = if record.guests.is_empty() {
+        tr("no guests", "bez gości").to_string()
+    } else {
+        record
+            .guests
+            .iter()
+            .map(|g| g.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("{when} · {length} · {who}")
+}
+
+/// Guests of `record` who are Steam friends, so an invite can reach them again.
+pub fn invitable(record: &crate::config::SessionRecord, friends: &[Friend]) -> Vec<(u64, String)> {
+    record
+        .guests
+        .iter()
+        .filter(|g| g.steam != 0 && friends.iter().any(|f| f.steam == g.steam))
+        .map(|g| (g.steam, g.name.clone()))
+        .collect()
+}
+
 /// Entries that pass the filter and contain `query` in their name (case-insensitive).
 pub fn visible<'a>(entries: &'a [Entry], filter: Filter, query: &str) -> Vec<&'a Entry> {
     let query = query.trim().to_lowercase();
@@ -1237,6 +1264,7 @@ impl Shell {
                     .children(invites)
                     .child(plan)
                     .child(details)
+                    .children(self.render_history(&entry.path, session_active, cx))
                     .child(arguments)
                     .child(controller)
                     .child(shortcut)
@@ -1421,6 +1449,53 @@ impl Shell {
     }
 
     /// Segmented Auto / On / Off control bound to the guest controller setting; saves on change.
+    /// The game's last sessions and, when its last guests are friends, "Play again with them".
+    fn render_history(
+        &self,
+        path: &Path,
+        session_active: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let sessions: Vec<_> = self.config.sessions_of(path).take(3).cloned().collect();
+        let last = sessions.first()?;
+        let invite = invitable(last, &self.friends);
+        let theme = cx.theme();
+        let again = (!invite.is_empty()).then(|| {
+            let names = invite.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+            let ids: Vec<u64> = invite.iter().map(|(id, _)| *id).collect();
+            let path = path.to_path_buf();
+            Button::new("play-again")
+                .outline()
+                .small()
+                .icon(IconName::Play)
+                .label(format!("{} {names}", tr("Play again with", "Zagraj ponownie z")))
+                .tooltip(tr(
+                    "Launches the game and sends each of them a Steam invite once the session is live.",
+                    "Uruchamia grę i wysyła każdemu zaproszenie Steam, gdy sesja wystartuje.",
+                ))
+                .disabled(session_active || !self.game_exists(&path))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.play_again(&path, ids.clone(), cx);
+                }))
+        });
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tr("Sessions", "Sesje")),
+                )
+                .children(
+                    sessions
+                        .iter()
+                        .map(|r| div().text_xs().truncate().child(session_line(r))),
+                )
+                .children(again.map(|b| div().pt_1().child(b))),
+        )
+    }
+
     /// Show the selected game's own bitrate in its field when the selection changed.
     fn sync_game_bitrate(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self
@@ -1629,6 +1704,42 @@ mod tests {
         let mut e = base;
         sort_entries(&mut e, LibrarySort::PlayTime);
         assert_eq!(names(&e), ["echo", "charlie", "bravo", "delta", "Alpha"]);
+    }
+
+    #[test]
+    fn past_sessions_read_as_one_line_and_only_friends_are_reinvited() {
+        use crate::config::{SessionGuest, SessionRecord};
+        let guest = |steam, name: &str| SessionGuest {
+            steam,
+            name: name.into(),
+        };
+        let record = SessionRecord {
+            started: 1_735_689_540,
+            minutes: 80,
+            guests: vec![guest(7, "Ania"), guest(0, "Player 2"), guest(9, "Stranger")],
+            ..SessionRecord::default()
+        };
+        assert_eq!(
+            session_line(&record),
+            "2024-12-31 23:59 · 1 h 20 min · Ania, Player 2, Stranger"
+        );
+        let alone = SessionRecord {
+            started: 0,
+            ..SessionRecord::default()
+        };
+        assert_eq!(
+            session_line(&alone),
+            "1970-01-01 00:00 · <1 min · no guests"
+        );
+
+        let friend = |steam, name: &str| Friend {
+            steam,
+            name: name.into(),
+            avatar: None,
+            presence: None,
+        };
+        let friends = [friend(7, "Ania"), friend(0, "nobody")];
+        assert_eq!(invitable(&record, &friends), [(7, "Ania".to_string())]);
     }
 
     #[test]

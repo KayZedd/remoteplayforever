@@ -22,6 +22,30 @@ pub enum GuestControllerMode {
     Enabled,
 }
 
+/// Sessions kept in [`Config::history`], newest first.
+pub const HISTORY_LIMIT: usize = 50;
+
+/// One finished session: what was played, when, for how long and with whom.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionRecord {
+    pub path: PathBuf,
+    pub name: String,
+    /// When the session went live, in seconds since 1970 (UTC).
+    pub started: u64,
+    /// Time the session was live, rounded to whole minutes.
+    pub minutes: u64,
+    pub guests: Vec<SessionGuest>,
+}
+
+/// A guest of a past session. `steam` is 0 when Steam did not say who it was.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionGuest {
+    pub steam: u64,
+    pub name: String,
+}
+
 /// Choices made for one game. `None` follows the global setting.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,6 +123,8 @@ pub struct Config {
     pub library_sort: LibrarySort,
     /// Per-game overrides, one entry per executable.
     pub games: Vec<GameSettings>,
+    /// Finished sessions, newest first, at most [`HISTORY_LIMIT`].
+    pub history: Vec<SessionRecord>,
     /// Never written to disk (`--demo`, whose library is made up).
     #[serde(skip)]
     pub read_only: bool,
@@ -122,6 +148,7 @@ impl Default for Config {
             library_view: LibraryView::Grid,
             library_sort: LibrarySort::Recent,
             games: Vec::new(),
+            history: Vec::new(),
             read_only: false,
         }
     }
@@ -180,6 +207,24 @@ impl Config {
     }
 
     /// Put `path` on top of the recent games. Only in memory: the caller saves.
+    /// Keep a finished session at the front of the history. Only in memory: the caller saves.
+    pub fn record_session(&mut self, record: SessionRecord) {
+        self.history.insert(0, record);
+        self.history.truncate(HISTORY_LIMIT);
+    }
+
+    /// The sessions of the game at `path`, newest first.
+    pub fn sessions_of<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a SessionRecord> {
+        self.history
+            .iter()
+            .filter(move |r| same_path(&r.path, path))
+    }
+
+    /// Minutes the game at `path` spent in recorded sessions.
+    pub fn session_minutes(&self, path: &Path) -> u64 {
+        self.sessions_of(path).map(|r| r.minutes).sum()
+    }
+
     pub fn add_recent(&mut self, path: &Path, args: &[String]) {
         let path_buf = path.to_path_buf();
         let name = path
@@ -486,6 +531,31 @@ mod tests {
         assert!(inputs.keyboard && inputs.mouse && !inputs.controller);
         assert_eq!(cfg.bitrate_mbps(other), 30);
         assert_eq!(cfg.controller_mode(other), GuestControllerMode::Disabled);
+    }
+
+    #[test]
+    fn history_keeps_the_newest_sessions_and_sums_minutes_per_game() {
+        let mut cfg = Config::default();
+        let record = |path: &str, minutes| SessionRecord {
+            path: path.into(),
+            minutes,
+            ..SessionRecord::default()
+        };
+        for i in 0..HISTORY_LIMIT as u64 + 5 {
+            cfg.record_session(record(if i % 2 == 0 { "a.exe" } else { "b.exe" }, i));
+        }
+        assert_eq!(cfg.history.len(), HISTORY_LIMIT);
+        assert_eq!(cfg.history[0].minutes, HISTORY_LIMIT as u64 + 4);
+        // The 5 oldest (minutes 0..5) fell off; a.exe kept 6, 8, ..., 54.
+        assert_eq!(
+            cfg.session_minutes(Path::new("A.EXE")),
+            (6..=54).step_by(2).sum::<u64>()
+        );
+        assert_eq!(
+            cfg.sessions_of(Path::new("b.exe")).next().unwrap().minutes,
+            53
+        );
+        assert_eq!(cfg.session_minutes(Path::new("c.exe")), 0);
     }
 
     #[test]

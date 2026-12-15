@@ -47,7 +47,7 @@ Uruchomić można wszystko, co startuje z `.exe`. Gry, w które ktoś faktycznie
 4. Zaproś znajomych: wybierz ich w sekcji **Zaproś znajomych ze Steam** obok gry, posortowanych według tego, kto gra, jest dostępny, zaraz wraca albo jest niedostępny (zaproszenie trafia na ich czat Steam), otwórz okno zaproszeń Steam albo wyślij **link dla gościa**, który po kilku sekundach od startu jest w schowku.
 5. Zamknij grę albo kliknij **Zakończ sesję**, żeby rozłączyć gości.
 
-Panel sesji pokazuje link, przycisk **Kolejny gość** (jeden link to jedna osoba) i przełączniki klawiatury, myszy i pada gości na żywo. Podczas sesji aplikacja ma ikonę w zasobniku: przycisk minimalizacji w panelu (albo **Chowaj okno do zasobnika, gdy gra startuje** w Ustawieniach) chowa okno, kliknięcie ikony je przywraca, a **Ctrl+Alt+I** z dowolnego miejsca, także z gry, kopiuje link dla kolejnego gościa i potwierdza to powiadomieniem.
+Panel sesji pokazuje link, przycisk **Kolejny gość** (jeden link to jedna osoba) i przełączniki klawiatury, myszy i pada gości na żywo. Podczas sesji aplikacja ma ikonę w zasobniku: przycisk minimalizacji w panelu (albo **Chowaj okno do zasobnika, gdy gra startuje** w Ustawieniach) chowa okno, kliknięcie ikony je przywraca, a **Ctrl+Alt+I** z dowolnego miejsca, także z gry, kopiuje link dla kolejnego gościa i potwierdza to powiadomieniem. Zakończone sesje są zapamiętywane dla każdej gry (kiedy, jak długo, kto dołączył); panel gry pokazuje trzy ostatnie, a gdy ostatni goście są znajomymi ze Steam, **Zagraj ponownie z ...** uruchamia grę i zaprasza ich, gdy tylko sesja wystartuje. Czas sesji liczy się też jako czas gry dla gier spoza Steam.
 
 Plik `.exe` gry możesz też przeciągnąć na okno albo wcisnąć Enter w polu ścieżki.
 

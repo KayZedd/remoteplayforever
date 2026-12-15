@@ -305,6 +305,7 @@ impl Shell {
                             .px_5()
                             .py_3()
                             .gap_2()
+                            .flex_wrap()
                             .child(
                                 Button::new("clear-recent")
                                     .outline()
@@ -314,6 +315,20 @@ impl Shell {
                                     .disabled(self.config.recent_games.is_empty())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.config.recent_games.clear();
+                                        this.save_config();
+                                        this.refresh_entries();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("clear-history")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Trash)
+                                    .label(tr("Clear session history", "Wyczyść historię sesji"))
+                                    .disabled(self.config.history.is_empty())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.config.history.clear();
                                         this.save_config();
                                         this.refresh_entries();
                                         cx.notify();

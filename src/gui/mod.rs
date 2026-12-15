@@ -50,6 +50,13 @@ enum Page {
 }
 
 /// Whether a game file is there: on disk, or in the demo library when `demo` is set.
+/// Seconds since 1970 (UTC).
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// The Win32 handle of `window`, as an integer so the shell stays `Send`-agnostic.
 fn window_hwnd(window: &Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -465,9 +472,41 @@ impl Shell {
         let (events, finished) = session.launch.poll();
         let changed = !events.is_empty() || finished;
         for event in events {
-            if let crate::session::HostEvent::Friends(list) = event {
-                self.friends = crate::steam::friends_from_host(list, self.steam_path.as_deref());
-                continue;
+            match &event {
+                crate::session::HostEvent::Friends(list) => {
+                    self.friends =
+                        crate::steam::friends_from_host(list.clone(), self.steam_path.as_deref());
+                    continue;
+                }
+                crate::session::HostEvent::Ready => {
+                    session.live_since.get_or_insert_with(unix_now);
+                    for steam in std::mem::take(&mut session.pending_invites) {
+                        session
+                            .launch
+                            .send(crate::session::HostCommand::Invite(steam));
+                    }
+                }
+                crate::session::HostEvent::Player { steam, name, .. } => {
+                    let name = self
+                        .friends
+                        .iter()
+                        .find(|f| *steam != 0 && f.steam == *steam)
+                        .map_or_else(|| name.clone(), |f| f.name.clone());
+                    let known = session.players.iter().any(|p| {
+                        if *steam != 0 {
+                            p.steam == *steam
+                        } else {
+                            p.name == name
+                        }
+                    });
+                    if !known {
+                        session.players.push(crate::config::SessionGuest {
+                            steam: *steam,
+                            name,
+                        });
+                    }
+                }
+                _ => {}
             }
             let is_link = matches!(event, crate::session::HostEvent::Link(_));
             let copy = self.config.copy_link_automatically || session.copy_next_link;
@@ -490,6 +529,18 @@ impl Shell {
             }
         }
         session.view.finished = finished;
+        if finished && let Some(live_since) = session.live_since {
+            let record = crate::config::SessionRecord {
+                path: session.path.clone(),
+                name: session.launch.game_name.clone(),
+                started: live_since,
+                minutes: (unix_now().saturating_sub(live_since) + 30) / 60,
+                guests: session.players.clone(),
+            };
+            self.config.record_session(record);
+            self.save_config();
+            self.refresh_entries();
+        }
         changed
     }
 
@@ -584,9 +635,11 @@ impl Shell {
         let icons = Config::config_path().parent().map(|dir| dir.join("icons"));
         for entry in &mut self.entries {
             entry.favorite = self.config.game(&entry.path).is_some_and(|g| g.favorite);
-            if let library::Source::Steam { appid } = entry.source {
-                entry.play_minutes = playtimes.get(&appid).copied().unwrap_or(0);
-            }
+            // Steam counts its own games (sessions included); others count our sessions.
+            entry.play_minutes = match entry.source {
+                library::Source::Steam { appid } => playtimes.get(&appid).copied().unwrap_or(0),
+                _ => self.config.session_minutes(&entry.path),
+            };
             entry.cover = resolve_cover(
                 entry,
                 &self.config,
@@ -602,6 +655,16 @@ impl Shell {
             }
         }
         library::sort_entries(&mut self.entries, self.config.library_sort);
+    }
+
+    /// Launch the game at `path` and invite `friends` once the session is live.
+    pub(super) fn play_again(&mut self, path: &Path, friends: Vec<u64>, cx: &mut Context<Self>) {
+        let args = self.args_input.read(cx).value().to_string();
+        self.launch(&path.display().to_string(), &args);
+        if let Some(s) = self.session.as_mut().filter(|s| !s.view.finished) {
+            s.pending_invites = friends;
+        }
+        cx.notify();
     }
 
     /// Read the Steam games, covers, icons and play times again, e.g. after installing a game.
@@ -916,6 +979,10 @@ impl Shell {
                     mouse: inputs.mouse,
                     controller: inputs.controller,
                     copy_next_link: false,
+                    path: path.clone(),
+                    live_since: None,
+                    players: Vec::new(),
+                    pending_invites: Vec::new(),
                 });
             }
             Err(e) => {

@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Keyboard and gamepad navigation of the library: arrows / D-pad / left stick, Enter or A to launch, Esc or B to go back, Ctrl+F for search, F5 to refresh. XInput pads are read only while the window is in front.
 - Tray icon during a session: hide the window to the notification area (by hand or when a game starts) and bring it back with a click; global hotkey Ctrl+Alt+I copies a link for one more guest, even from inside the game.
 - **Copy diagnostic report** in Settings > Data: versions, Steam state, the last vtable scan and the end of `launch.log` for a bug report, with the profile folder, SteamIDs and invite links masked.
+- Session history: the game panel lists recent sessions (when, how long, who joined) and **Play again with ...** relaunches and invites the same friends once the session is live. Session time counts as play time for non-Steam games; Settings > Data can clear the history.
 - New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.
