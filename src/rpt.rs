@@ -100,9 +100,10 @@ pub fn remote_play_off_warning(enabled: bool, disabled_by_policy: bool) -> Optio
     }
 }
 
-/// How long a window-only session waits for Steam to tie the game to the group before it
-/// shares the desktop instead. Long enough for a game's loading screen to open its window.
-pub const WINDOW_BIND_TIMEOUT: Duration = Duration::from_secs(45);
+/// `Config::window_bind_timeout_secs` as a wait: 0 means never fall back to the desktop.
+pub fn window_bind_timeout(secs: u32) -> Option<Duration> {
+    (secs != 0).then(|| Duration::from_secs(secs.into()))
+}
 
 /// Where a window-only session stands with Steam's game capture.
 #[derive(Debug, PartialEq, Eq)]
@@ -115,10 +116,11 @@ pub enum WindowBind {
     FallBack,
 }
 
-pub fn window_bind(bound: bool, waited: Duration) -> WindowBind {
+/// `timeout` is how long to wait for Steam before sharing the desktop; `None` waits for good.
+pub fn window_bind(bound: bool, waited: Duration, timeout: Option<Duration>) -> WindowBind {
     if bound {
         WindowBind::Bound
-    } else if waited >= WINDOW_BIND_TIMEOUT {
+    } else if timeout.is_some_and(|t| waited >= t) {
         WindowBind::FallBack
     } else {
         WindowBind::Waiting
@@ -173,6 +175,7 @@ fn process_list() -> Vec<(u32, u32)> {
 struct WindowWatch {
     launcher: u32,
     since: Instant,
+    timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1022,7 +1025,7 @@ impl Host {
                     })
             })
             .flatten();
-        match window_bind(bound.is_some(), watch.since.elapsed()) {
+        match window_bind(bound.is_some(), watch.since.elapsed(), watch.timeout) {
             WindowBind::Waiting => {}
             WindowBind::Bound => {
                 log(&format!(
@@ -1035,7 +1038,7 @@ impl Host {
                 log(&format!(
                     "rpt: no process under launcher {} is tied to group {group} after {} s: sharing the desktop",
                     watch.launcher,
-                    WINDOW_BIND_TIMEOUT.as_secs()
+                    watch.timeout.unwrap_or_default().as_secs()
                 ));
                 self.window_watch = None;
                 self.desktop_stream = true;
@@ -1265,6 +1268,7 @@ pub fn run_host(
         host.window_watch = Some(WindowWatch {
             launcher,
             since: Instant::now(),
+            timeout: window_bind_timeout(config.window_bind_timeout_secs),
         });
     }
 
@@ -1327,18 +1331,26 @@ mod tests {
 
     #[test]
     fn a_window_only_session_falls_back_to_the_desktop_only_when_steam_never_binds_the_game() {
-        assert_eq!(window_bind(false, Duration::ZERO), WindowBind::Waiting);
+        let t = window_bind_timeout(45);
+        assert_eq!(t, Some(Duration::from_secs(45)));
+        assert_eq!(window_bind(false, Duration::ZERO, t), WindowBind::Waiting);
         assert_eq!(
-            window_bind(false, WINDOW_BIND_TIMEOUT - Duration::from_millis(1)),
+            window_bind(false, Duration::from_millis(44_999), t),
             WindowBind::Waiting
         );
         assert_eq!(
-            window_bind(false, WINDOW_BIND_TIMEOUT),
+            window_bind(false, Duration::from_secs(45), t),
             WindowBind::FallBack
         );
         assert_eq!(
-            window_bind(true, WINDOW_BIND_TIMEOUT * 2),
+            window_bind(true, Duration::from_secs(90), t),
             WindowBind::Bound
+        );
+        let never = window_bind_timeout(0);
+        assert_eq!(never, None, "0 in the config never falls back");
+        assert_eq!(
+            window_bind(false, Duration::from_secs(3600), never),
+            WindowBind::Waiting
         );
     }
 

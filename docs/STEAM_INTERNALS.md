@@ -55,7 +55,7 @@ Every name `rpt.rs` looks up exists in this build.
 
 ## Checking that Steam picked up the game
 
-`GetRemotePlayTogetherGroupIDForOverlayPID(pid)` looks the PID up among the processes the overlay has reported. It takes the process's game id and returns the id of a live Remote Play Together group for that game, or 0. The session host asks this for every process below the overlay launcher, launcher excluded (it carries the overlay under 480 too). A match means Steam can capture the game window. With no match after `rpt::WINDOW_BIND_TIMEOUT`, the host turns the desktop flag on so guests are not left looking at the placeholder.
+`GetRemotePlayTogetherGroupIDForOverlayPID(pid)` looks the PID up among the processes the overlay has reported. It takes the process's game id and returns the id of a live Remote Play Together group for that game, or 0. The session host asks this for every process below the overlay launcher, launcher excluded (it carries the overlay under 480 too). A match means Steam can capture the game window. With no match after `window_bind_timeout_secs` from `config.json` (45 by default, 0 never), the host turns the desktop flag on so guests are not left looking at the placeholder.
 
 ## 32-bit games
 

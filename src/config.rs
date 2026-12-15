@@ -165,6 +165,9 @@ pub struct Config {
     /// Experimental: share only the window of a non-Steam game (through the Steam overlay)
     /// instead of the whole desktop
     pub window_stream: bool,
+    /// Seconds a window-only session waits for Steam to pick up the game window before it
+    /// shares the desktop instead; 0 never falls back. Only in `config.json`.
+    pub window_bind_timeout_secs: u32,
     pub recent_games: Vec<RecentGame>,
     pub library_view: LibraryView,
     pub library_sort: LibrarySort,
@@ -193,6 +196,7 @@ impl Default for Config {
             check_for_updates: true,
             hide_during_session: false,
             window_stream: false,
+            window_bind_timeout_secs: 45,
             recent_games: Vec::new(),
             library_view: LibraryView::Grid,
             library_sort: LibrarySort::Recent,
@@ -571,6 +575,7 @@ mod tests {
             StreamQuality::Automatic,
             "older configs"
         );
+        assert_eq!(cfg.window_bind_timeout_secs, 45, "older configs");
         let saved = serde_json::to_string(&cfg).unwrap();
         assert_eq!(
             serde_json::from_str::<Config>(&saved)
