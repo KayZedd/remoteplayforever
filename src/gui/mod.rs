@@ -235,6 +235,8 @@ pub struct Shell {
     tray_tried: bool,
     /// The window is hidden to the tray.
     hidden: bool,
+    /// A file picker is open; another click must not open a second one.
+    picking: bool,
     /// Focused when no field is: arrow keys, Enter and Esc then move through the library.
     focus: FocusHandle,
     /// The library's scroll area; its children are the cards or rows.
@@ -476,6 +478,7 @@ impl Shell {
             disk: LibraryDisk::default(),
             tray_tried: false,
             hidden: false,
+            picking: false,
             focus: cx.focus_handle(),
             library_scroll: ScrollHandle::new(),
             session: None,
@@ -779,20 +782,49 @@ impl Shell {
     }
 
     /// Let the user pick a picture as the cover of the game at `path`.
-    pub(super) fn pick_cover(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let picked = rfd::FileDialog::new()
+    pub(super) fn pick_cover(&mut self, path: &Path, window: &Window, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
             .add_filter(
                 tr("Images (*.png, *.jpg)", "Obrazy (*.png, *.jpg)"),
                 &["png", "jpg", "jpeg"],
             )
-            .set_title(tr("Pick a cover picture", "Wybierz obraz okładki"))
-            .pick_file();
-        if let Some(picture) = picked {
-            self.config.edit_game(path, |g| g.cover = Some(picture));
-            self.save_config();
-            self.refresh_entries();
+            .set_title(tr("Pick a cover picture", "Wybierz obraz okładki"));
+        let path = path.to_path_buf();
+        self.pick_file(dialog, window, cx, move |this, picture, _, cx| {
+            this.config.edit_game(&path, |g| g.cover = Some(picture));
+            this.save_config();
+            this.refresh_entries();
             cx.notify();
+        });
+    }
+
+    /// Show a file picker without blocking the window and hand the picked file to `then`.
+    ///
+    /// A blocking picker runs Windows' modal message loop inside the click handler, while GPUI
+    /// still holds the app borrowed for that handler. GPUI's own tasks then run from that loop
+    /// and borrow the app again, which panics ("RefCell already borrowed"). rfd's async picker
+    /// runs the dialog on its own thread, and the result arrives in a task of ours.
+    fn pick_file(
+        &mut self,
+        dialog: rfd::AsyncFileDialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.picking {
+            return;
         }
+        self.picking = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = dialog.pick_file().await.map(|f| f.path().to_path_buf());
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.picking = false;
+                if let Some(path) = picked {
+                    then(this, path, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Go back to the cover found automatically.
@@ -958,8 +990,8 @@ impl Shell {
         self.library_scroll.scroll_to_item(ix);
     }
 
-    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = rfd::FileDialog::new()
+    fn browse(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let dialog = rfd::AsyncFileDialog::new()
             .add_filter(
                 tr("Executables (*.exe)", "Pliki wykonywalne (*.exe)"),
                 &["exe"],
@@ -967,11 +999,10 @@ impl Shell {
             .set_title(tr(
                 "Pick the game executable (.exe)",
                 "Wybierz plik wykonywalny gry (.exe)",
-            ))
-            .pick_file();
-        if let Some(path) = picked {
-            self.select_game(&path, "", window, cx);
-        }
+            ));
+        self.pick_file(dialog, window, cx, |this, path, window, cx| {
+            this.select_game(&path, "", window, cx);
+        });
     }
 
     fn launch_from_inputs(&mut self, cx: &mut Context<Self>) {
@@ -1488,6 +1519,24 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn the_window_never_opens_a_blocking_file_picker() {
+        // A blocking picker crashed the app on Windows on Add game (see `Shell::pick_file`).
+        let sources = [
+            ("mod.rs", include_str!("mod.rs")),
+            ("library.rs", include_str!("library.rs")),
+            ("settings.rs", include_str!("settings.rs")),
+            ("session.rs", include_str!("session.rs")),
+            ("guide.rs", include_str!("guide.rs")),
+            ("nav.rs", include_str!("nav.rs")),
+            ("demo.rs", include_str!("demo.rs")),
+        ];
+        let blocking = ["rfd::", "FileDialog::new()"].concat();
+        for (name, text) in sources {
+            assert!(!text.contains(&blocking), "{name} opens a blocking picker");
+        }
+    }
 
     #[test]
     fn covers_come_from_the_pick_then_steam_artwork_then_the_library_cache() {

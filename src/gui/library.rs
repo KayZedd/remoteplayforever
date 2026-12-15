@@ -1235,8 +1235,8 @@ impl Shell {
                             .small()
                             .icon(IconName::Palette)
                             .tooltip(tr("Change cover", "Zmień okładkę"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pick_cover(&pick_path, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_cover(&pick_path, window, cx);
                             })),
                     )
                     .when(picked_cover, |this| {
