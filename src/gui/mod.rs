@@ -118,6 +118,10 @@ pub struct Shell {
     search_input: Entity<InputState>,
     friend_search: Entity<InputState>,
     bitrate_input: Entity<InputState>,
+    /// Bitrate of the selected game; empty follows the global setting.
+    game_bitrate_input: Entity<InputState>,
+    /// The game `game_bitrate_input` currently shows.
+    game_bitrate_path: Option<PathBuf>,
     motion_ip_input: Entity<InputState>,
     motion_port_input: Entity<InputState>,
     /// A message under the page header: (text, is_error).
@@ -191,6 +195,11 @@ impl Shell {
                 .validate(|text, _| settings::digits_only(text))
                 .step(1.)
         });
+        let game_bitrate_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .validate(|text, _| settings::digits_only(text))
+                .step(1.)
+        });
         let motion_ip = config.motion_ip.clone();
         let motion_ip_input = cx.new(|cx| InputState::new(window, cx).default_value(motion_ip));
         let port = config.motion_port.to_string();
@@ -239,6 +248,27 @@ impl Shell {
                         if this.config.stream_bitrate_mbps != mbps {
                             this.config.stream_bitrate_mbps = mbps;
                             this.save_config();
+                        }
+                    },
+                ),
+                cx.subscribe_in(
+                    &game_bitrate_input,
+                    window,
+                    |this, state, event: &InputEvent, _, cx| {
+                        if !matches!(event, InputEvent::Change | InputEvent::Blur) {
+                            return;
+                        }
+                        let Some(path) = this.game_bitrate_path.clone() else {
+                            return;
+                        };
+                        let text = state.read(cx).value().to_string();
+                        let Some(mbps) = settings::parse_game_bitrate(&text) else {
+                            return;
+                        };
+                        if this.config.game(&path).and_then(|g| g.bitrate_mbps) != mbps {
+                            this.config.edit_game(&path, |g| g.bitrate_mbps = mbps);
+                            this.save_config();
+                            cx.notify();
                         }
                     },
                 ),
@@ -294,6 +324,8 @@ impl Shell {
             search_input,
             friend_search,
             bitrate_input,
+            game_bitrate_input,
+            game_bitrate_path: None,
             motion_ip_input,
             motion_port_input,
             notice: None,
@@ -529,7 +561,7 @@ impl Shell {
                 );
             Ok(demo::launch(self.plan_for(&path), name))
         } else {
-            start_launch(&path, &args, inputs)
+            start_launch(&path, &args, inputs, self.config.bitrate_mbps(&path))
         };
         match started {
             Ok(launch) => {

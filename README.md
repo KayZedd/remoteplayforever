@@ -112,7 +112,7 @@ The session runs in a separate helper process (`remoteplayforever.exe --host-ses
 ## Guests
 
 - They open the link in Steam or in the **Steam Link** app (Windows, macOS, Linux, Android, iOS, Android TV).
-- They get the keyboard and mouse, and a controller when the game supports one (setting **Guest controller**: automatic / on / off).
+- They get the keyboard and mouse, and a controller when the game supports one (setting **Guest controller**: automatic / on / off). Each game can override keyboard, mouse, controller and bitrate under **Guests in this game** in its panel; **Default** follows Settings.
 - The stream's frame limit is set by the guest: Steam -> Settings -> Remote Play -> advanced client options -> **Framerate limit** (up to 240 FPS). The host cannot raise it.
 
 ### Guest motion for emulators

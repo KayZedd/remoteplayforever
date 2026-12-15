@@ -1,14 +1,14 @@
 //! The game library: recent games and installed Steam games merged into one list, and its page.
 
 use super::{Shell, mono, muted_text};
-use crate::config::{GuestControllerMode, LibraryView, RecentGame};
+use crate::config::{GameSettings, GuestControllerMode, LibraryView, RecentGame};
 use crate::i18n::tr;
 use crate::runner::LaunchPlan;
 use crate::session::{HostCommand, Presence};
 use crate::steam::{Friend, SteamApp};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt, h_flex, v_flex,
@@ -675,7 +675,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let _ = window;
         let path_text = self.path_input.read(cx).value().to_string();
         let path = crate::runner::clean_target_path(Path::new(&path_text));
         let has_path_text = !path_text.trim().is_empty();
@@ -737,7 +736,7 @@ impl Shell {
             .child(Icon::new(plan_icon).xsmall().mt(px(2.)))
             .child(div().flex_1().min_w_0().child(plan_text));
 
-        let mode = self.config.guest_controller_mode;
+        let mode = self.config.controller_mode(&path);
         let auto_caption = match mode {
             GuestControllerMode::Auto if has_selected => {
                 Some(if self.config.resolve_controller_allowed(&path) {
@@ -753,11 +752,93 @@ impl Shell {
                 "Goście używają tylko klawiatury i myszy",
             )),
         };
-        let controller = field(tr("Guest controller", "Kontroler dla gości"), &theme)
-            .child(self.controller_segments("launch-controller", cx))
-            .when_some(auto_caption, |this, caption| {
-                this.child(muted_text(caption, cx).text_xs())
-            });
+        let controller = if has_selected {
+            self.sync_game_bitrate(&path, window, cx);
+            let game = self.config.game(&path).cloned().unwrap_or_default();
+            let global = &self.config;
+            let on_off = |default: bool| {
+                vec![
+                    default_label(if default {
+                        tr("On", "Wł.")
+                    } else {
+                        tr("Off", "Wył.")
+                    }),
+                    tr("On", "Wł.").into(),
+                    tr("Off", "Wył.").into(),
+                ]
+            };
+            let mut controller_labels = vec![default_label(controller_mode_name(
+                global.guest_controller_mode,
+            ))];
+            controller_labels.extend(
+                CONTROLLER_MODES
+                    .iter()
+                    .map(|m| controller_mode_name(*m).into()),
+            );
+            let default_bitrate = match global.stream_bitrate_mbps {
+                0 => tr("Default (Steam)", "Domyślnie (Steam)").to_string(),
+                mbps => format!("{} ({mbps})", tr("Default", "Domyślnie")),
+            };
+            field(tr("Guests in this game", "Goście w tej grze"), &theme)
+                .gap_2()
+                .child(game_row(
+                    tr("Keyboard", "Klawiatura"),
+                    self.game_segments(
+                        "game-keyboard",
+                        &path,
+                        on_off(global.guest_keyboard),
+                        bool_index(game.keyboard),
+                        |g, ix| g.keyboard = bool_choice(ix),
+                        cx,
+                    ),
+                    &theme,
+                ))
+                .child(game_row(
+                    tr("Mouse", "Mysz"),
+                    self.game_segments(
+                        "game-mouse",
+                        &path,
+                        on_off(global.guest_mouse),
+                        bool_index(game.mouse),
+                        |g, ix| g.mouse = bool_choice(ix),
+                        cx,
+                    ),
+                    &theme,
+                ))
+                .child(game_row(
+                    tr("Controller", "Kontroler"),
+                    self.game_segments(
+                        "game-controller",
+                        &path,
+                        controller_labels,
+                        controller_index(game.controller),
+                        |g, ix| g.controller = controller_choice(ix),
+                        cx,
+                    ),
+                    &theme,
+                ))
+                .when_some(auto_caption, |this, caption| {
+                    this.child(muted_text(caption, cx).text_xs())
+                })
+                .child(game_row(
+                    tr("Bitrate", "Bitrate"),
+                    div().w(px(170.)).child(
+                        NumberInput::new(&self.game_bitrate_input)
+                            .small()
+                            .placeholder(default_bitrate)
+                            .suffix(muted_text("Mbps", cx).text_xs()),
+                    ),
+                    &theme,
+                ))
+                .into_any_element()
+        } else {
+            field(tr("Guest controller", "Kontroler dla gości"), &theme)
+                .child(self.controller_segments("launch-controller", cx))
+                .when_some(auto_caption, |this, caption| {
+                    this.child(muted_text(caption, cx).text_xs())
+                })
+                .into_any_element()
+        };
         let arguments =
             field(tr("Arguments", "Argumenty"), &theme).child(Input::new(&self.args_input));
 
@@ -1072,6 +1153,55 @@ impl Shell {
     }
 
     /// Segmented Auto / On / Off control bound to the guest controller setting; saves on change.
+    /// Show the selected game's own bitrate in its field when the selection changed.
+    fn sync_game_bitrate(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .game_bitrate_path
+            .as_deref()
+            .is_some_and(|p| same_path(p, path))
+        {
+            return;
+        }
+        self.game_bitrate_path = Some(path.to_path_buf());
+        let text = self
+            .config
+            .game(path)
+            .and_then(|g| g.bitrate_mbps)
+            .map(|m| m.to_string())
+            .unwrap_or_default();
+        self.game_bitrate_input
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+
+    /// One choice per button for a setting of the game at `path`; the first follows the global one.
+    fn game_segments(
+        &self,
+        id: &'static str,
+        path: &Path,
+        labels: Vec<SharedString>,
+        selected: usize,
+        apply: fn(&mut GameSettings, usize),
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let path = path.to_path_buf();
+        ButtonGroup::new(id)
+            .outline()
+            .xsmall()
+            .children(
+                labels
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, label)| Button::new((id, ix)).label(label).selected(ix == selected)),
+            )
+            .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
+                if let Some(ix) = picked.first() {
+                    this.config.edit_game(&path, |g| apply(g, *ix));
+                    this.save_config();
+                    cx.notify();
+                }
+            }))
+    }
+
     pub(super) fn controller_segments(
         &self,
         id: &'static str,
@@ -1094,6 +1224,57 @@ impl Shell {
                 }
             }))
     }
+}
+
+/// "Default (x)": the choice that follows the global setting.
+fn default_label(global: &str) -> SharedString {
+    format!("{} ({global})", tr("Default", "Domyślnie")).into()
+}
+
+/// Button index of an on/off override: default, on, off.
+fn bool_index(value: Option<bool>) -> usize {
+    match value {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }
+}
+
+fn bool_choice(ix: usize) -> Option<bool> {
+    match ix {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// Button index of a controller override: default, then `CONTROLLER_MODES`.
+fn controller_index(value: Option<GuestControllerMode>) -> usize {
+    value.map_or(0, |m| {
+        1 + CONTROLLER_MODES.iter().position(|c| *c == m).unwrap_or(0)
+    })
+}
+
+fn controller_choice(ix: usize) -> Option<GuestControllerMode> {
+    ix.checked_sub(1)
+        .and_then(|i| CONTROLLER_MODES.get(i).copied())
+}
+
+/// A per-game setting: label on the left, its control on the right.
+fn game_row(
+    label: &'static str,
+    control: impl IntoElement,
+    theme: &gpui_kit::component::Theme,
+) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
+        .child(control)
 }
 
 /// Dot colour and text for a friend's presence; a game the host has installed is named.
@@ -1143,6 +1324,20 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn override_buttons_map_both_ways() {
+        for value in [None, Some(true), Some(false)] {
+            assert_eq!(bool_choice(bool_index(value)), value);
+        }
+        for value in [None]
+            .into_iter()
+            .chain(CONTROLLER_MODES.iter().copied().map(Some))
+        {
+            assert_eq!(controller_choice(controller_index(value)), value);
+        }
+        assert_eq!(controller_choice(99), None);
+    }
 
     fn recent(name: &str, path: &str, when: &str) -> RecentGame {
         RecentGame {

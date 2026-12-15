@@ -199,7 +199,13 @@ impl ActiveLaunch {
 }
 
 /// Start `target` and open a Remote Play Together session for it.
-pub fn start_launch(target: &Path, args: &[String], inputs: GuestInputs) -> Result<ActiveLaunch> {
+/// `bitrate_mbps` is the host bitrate per guest; 0 keeps Steam's setting.
+pub fn start_launch(
+    target: &Path,
+    args: &[String],
+    inputs: GuestInputs,
+    bitrate_mbps: u32,
+) -> Result<ActiveLaunch> {
     let target = clean_target_path(target);
     if !target.exists() {
         log(&format!(
@@ -240,7 +246,15 @@ pub fn start_launch(target: &Path, args: &[String], inputs: GuestInputs) -> Resu
     let (commands, command_rx) = mpsc::channel();
     let args = args.to_vec();
     std::thread::spawn(move || {
-        if let Err(e) = run_launch(&target, &args, plan, inputs, &event_tx, &command_rx) {
+        if let Err(e) = run_launch(
+            &target,
+            &args,
+            plan,
+            inputs,
+            bitrate_mbps,
+            &event_tx,
+            &command_rx,
+        ) {
             log(&format!("run_launch failed: {e:#}"));
             let _ = event_tx.send(HostEvent::Error(format!("{e:#}")));
         }
@@ -367,6 +381,7 @@ fn run_launch(
     args: &[String],
     plan: LaunchPlan,
     inputs: GuestInputs,
+    bitrate_mbps: u32,
     events: &Sender<HostEvent>,
     commands: &Receiver<HostCommand>,
 ) -> Result<()> {
@@ -432,7 +447,12 @@ fn run_launch(
         return Ok(());
     }
 
-    let mut session = Session::start(plan.session_appid(), plan.desktop_stream(), inputs)?;
+    let mut session = Session::start(
+        plan.session_appid(),
+        plan.desktop_stream(),
+        inputs,
+        bitrate_mbps,
+    )?;
     loop {
         loop {
             match session.events.try_recv() {

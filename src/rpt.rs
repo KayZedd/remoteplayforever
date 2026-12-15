@@ -974,10 +974,11 @@ pub fn run_host(
     appid: u32,
     desktop_stream: bool,
     inputs: GuestInputs,
+    bitrate_mbps: u32,
     config: &crate::config::Config,
 ) -> i32 {
     log(&format!(
-        "rpt: host starting appid={appid} desktop_stream={desktop_stream} inputs={inputs:?}"
+        "rpt: host starting appid={appid} desktop_stream={desktop_stream} inputs={inputs:?} bitrate={bitrate_mbps}"
     ));
     status(tr(
         "Connecting to the Steam client...",
@@ -991,7 +992,7 @@ pub fn run_host(
         }
     };
 
-    if let Err(e) = host.apply_stream_settings(config.stream_bitrate_mbps) {
+    if let Err(e) = host.apply_stream_settings(bitrate_mbps) {
         log(&format!("rpt: warning: could not apply host bitrate: {e}"));
         status(tr(
             "Could not apply the host bitrate limit. Hosting with Steam's current setting.",

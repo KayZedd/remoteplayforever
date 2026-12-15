@@ -102,7 +102,7 @@ Szczegóły techniczne (overlay w grach spoza Steama, odporność na aktualizacj
 ## Goście
 
 - Otwierają link w Steamie albo w aplikacji **Steam Link** (Windows, macOS, Linux, Android, iOS, Android TV).
-- Dostają klawiaturę i mysz, a pada, gdy gra go obsługuje (ustawienie **Kontroler dla gości**: automatycznie / włączony / wyłączony).
+- Dostają klawiaturę i mysz, a pada, gdy gra go obsługuje (ustawienie **Kontroler dla gości**: automatycznie / włączony / wyłączony). Każda gra może mieć własną klawiaturę, mysz, kontroler i bitrate w sekcji **Goście w tej grze** w jej panelu; **Domyślnie** oznacza wartość z Ustawień.
 - Limit klatek streamu ustawia gość: Steam -> Ustawienia -> Remote Play -> zaawansowane ustawienia klienta -> **Limit klatek** (do 240 FPS). Host nie może go podnieść.
 
 ### Gra spoza Steama ignoruje pada?

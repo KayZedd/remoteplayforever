@@ -61,6 +61,10 @@ struct Cli {
     #[arg(long, hide = true)]
     desktop_stream: bool,
 
+    /// Internal (session host): host bitrate per guest in Mbps, 0 for Steam's setting
+    #[arg(long, hide = true, value_name = "MBPS")]
+    bitrate: Option<u32>,
+
     /// Internal (session host): guests start without the keyboard
     #[arg(long, hide = true)]
     no_keyboard: bool,
@@ -134,7 +138,13 @@ fn main() -> Result<()> {
             mouse: !cli.no_mouse,
             controller: !cli.no_controller,
         };
-        std::process::exit(rpt::run_host(appid, cli.desktop_stream, inputs, &config));
+        std::process::exit(rpt::run_host(
+            appid,
+            cli.desktop_stream,
+            inputs,
+            cli.bitrate.unwrap_or(config.stream_bitrate_mbps),
+            &config,
+        ));
     }
 
     runner::log("--- RemotePlayForever started ---");
@@ -244,4 +254,30 @@ fn run_app(cli: Cli, config: &mut config::Config) -> Result<()> {
 
     let autostart = cli.run.map(|target| (target, cli.args));
     gui::run(autostart, cli.demo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_host_reads_back_what_the_window_passes() {
+        let inputs = session::GuestInputs {
+            keyboard: true,
+            mouse: false,
+            controller: false,
+        };
+        let args = session::host_args(480, true, inputs, 45);
+        let cli = Cli::try_parse_from(std::iter::once("remoteplayforever".to_string()).chain(args))
+            .unwrap();
+        assert_eq!(cli.host_session, Some(480));
+        assert_eq!(cli.bitrate, Some(45));
+        assert!(cli.desktop_stream && !cli.no_keyboard && cli.no_mouse && cli.no_controller);
+
+        let args = session::host_args(480, false, inputs, 0);
+        let cli = Cli::try_parse_from(std::iter::once("remoteplayforever".to_string()).chain(args))
+            .unwrap();
+        assert_eq!(cli.bitrate, Some(0));
+        assert!(!cli.desktop_stream);
+    }
 }

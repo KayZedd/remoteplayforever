@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Invite Steam friends straight from the window during a session. The list comes from the Steam client (`ISteamFriends`), sorted by who is in game (with the game's name when it is installed here), online, away or offline; names cached in `localconfig.vdf` stand in until the session starts.
+- Per-game guest settings: keyboard, mouse, controller and host bitrate in the game's panel, each with a **Default** that follows Settings.
 - New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.

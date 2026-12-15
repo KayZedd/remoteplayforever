@@ -22,6 +22,31 @@ pub enum GuestControllerMode {
     Enabled,
 }
 
+/// Choices made for one game. `None` follows the global setting.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameSettings {
+    pub path: PathBuf,
+    pub keyboard: Option<bool>,
+    pub mouse: Option<bool>,
+    pub controller: Option<GuestControllerMode>,
+    /// Host bitrate per guest in Mbps; 0 keeps Steam's setting.
+    pub bitrate_mbps: Option<u32>,
+    /// A picture the user picked as the game's cover.
+    pub cover: Option<PathBuf>,
+}
+
+impl GameSettings {
+    /// Whether nothing is set, so the entry can go.
+    pub fn is_empty(&self) -> bool {
+        self.keyboard.is_none()
+            && self.mouse.is_none()
+            && self.controller.is_none()
+            && self.bitrate_mbps.is_none()
+            && self.cover.is_none()
+    }
+}
+
 /// How the library shows games.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LibraryView {
@@ -52,6 +77,8 @@ pub struct Config {
     pub check_for_updates: bool,
     pub recent_games: Vec<RecentGame>,
     pub library_view: LibraryView,
+    /// Per-game overrides, one entry per executable.
+    pub games: Vec<GameSettings>,
     /// Never written to disk (`--demo`, whose library is made up).
     #[serde(skip)]
     pub read_only: bool,
@@ -72,6 +99,7 @@ impl Default for Config {
             check_for_updates: true,
             recent_games: Vec::new(),
             library_view: LibraryView::Grid,
+            games: Vec::new(),
             read_only: false,
         }
     }
@@ -167,8 +195,39 @@ impl Config {
         self.recent_games.retain(|g| !same_path(&g.path, path));
     }
 
+    /// The overrides saved for the game at `path`, if any.
+    pub fn game(&self, path: &Path) -> Option<&GameSettings> {
+        self.games.iter().find(|g| same_path(&g.path, path))
+    }
+
+    /// Change the overrides of the game at `path`; an entry left empty is dropped.
+    /// Only in memory: the caller saves.
+    pub fn edit_game(&mut self, path: &Path, edit: impl FnOnce(&mut GameSettings)) {
+        let ix = match self.games.iter().position(|g| same_path(&g.path, path)) {
+            Some(ix) => ix,
+            None => {
+                self.games.push(GameSettings {
+                    path: path.to_path_buf(),
+                    ..GameSettings::default()
+                });
+                self.games.len() - 1
+            }
+        };
+        edit(&mut self.games[ix]);
+        if self.games[ix].is_empty() {
+            self.games.remove(ix);
+        }
+    }
+
+    /// The controller mode for `path`: its own, or the global one.
+    pub fn controller_mode(&self, path: &Path) -> GuestControllerMode {
+        self.game(path)
+            .and_then(|g| g.controller)
+            .unwrap_or(self.guest_controller_mode)
+    }
+
     pub fn resolve_controller_allowed(&self, target_path: &Path) -> bool {
-        match self.guest_controller_mode {
+        match self.controller_mode(target_path) {
             GuestControllerMode::Auto => crate::compat::detect_controller_support(target_path),
             GuestControllerMode::Disabled => false,
             GuestControllerMode::Enabled => true,
@@ -177,11 +236,19 @@ impl Config {
 
     /// What guests may use when they join a session for `target_path`.
     pub fn guest_inputs(&self, target_path: &Path) -> GuestInputs {
+        let game = self.game(target_path);
         GuestInputs {
-            keyboard: self.guest_keyboard,
-            mouse: self.guest_mouse,
+            keyboard: game.and_then(|g| g.keyboard).unwrap_or(self.guest_keyboard),
+            mouse: game.and_then(|g| g.mouse).unwrap_or(self.guest_mouse),
             controller: self.resolve_controller_allowed(target_path),
         }
+    }
+
+    /// Host bitrate per guest (Mbps) for a session of `target_path`; 0 keeps Steam's setting.
+    pub fn bitrate_mbps(&self, target_path: &Path) -> u32 {
+        self.game(target_path)
+            .and_then(|g| g.bitrate_mbps)
+            .unwrap_or(self.stream_bitrate_mbps)
     }
 }
 
@@ -345,6 +412,61 @@ mod tests {
                 .stream_bitrate_mbps,
             25
         );
+    }
+
+    #[test]
+    fn a_game_overrides_only_what_it_sets() {
+        let mut cfg = Config {
+            guest_keyboard: true,
+            guest_mouse: true,
+            guest_controller_mode: GuestControllerMode::Disabled,
+            stream_bitrate_mbps: 30,
+            ..Config::default()
+        };
+        let game = Path::new(r"C:\Games\a.exe");
+        cfg.edit_game(game, |g| {
+            g.mouse = Some(false);
+            g.controller = Some(GuestControllerMode::Enabled);
+            g.bitrate_mbps = Some(0);
+        });
+        let inputs = cfg.guest_inputs(Path::new(r"c:\games\A.EXE"));
+        assert!(inputs.keyboard && !inputs.mouse && inputs.controller);
+        assert_eq!(cfg.bitrate_mbps(game), 0);
+
+        let other = Path::new(r"C:\Games\b.exe");
+        let inputs = cfg.guest_inputs(other);
+        assert!(inputs.keyboard && inputs.mouse && !inputs.controller);
+        assert_eq!(cfg.bitrate_mbps(other), 30);
+        assert_eq!(cfg.controller_mode(other), GuestControllerMode::Disabled);
+    }
+
+    #[test]
+    fn a_game_entry_with_nothing_set_is_dropped() {
+        let mut cfg = Config::default();
+        let game = Path::new("a.exe");
+        cfg.edit_game(game, |g| g.keyboard = Some(false));
+        cfg.edit_game(Path::new("A.EXE"), |g| g.bitrate_mbps = Some(10));
+        assert_eq!(cfg.games.len(), 1);
+        cfg.edit_game(game, |g| {
+            g.keyboard = None;
+            g.bitrate_mbps = None;
+        });
+        assert!(cfg.games.is_empty());
+        cfg.edit_game(game, |_| {});
+        assert!(cfg.games.is_empty());
+    }
+
+    #[test]
+    fn game_settings_survive_a_save_and_older_configs_have_none() {
+        let mut cfg = Config::default();
+        cfg.edit_game(Path::new("a.exe"), |g| {
+            g.controller = Some(GuestControllerMode::Auto);
+            g.cover = Some(PathBuf::from("cover.png"));
+        });
+        let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.games, cfg.games);
+        let old: Config = serde_json::from_str(r#"{"guest_mouse":false}"#).unwrap();
+        assert!(old.games.is_empty());
     }
 
     #[test]

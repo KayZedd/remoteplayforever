@@ -26,6 +26,18 @@ pub fn parse_bitrate(text: &str) -> Option<u32> {
         .map(|v| v.min(MAX_BITRATE_MBPS as u64) as u32)
 }
 
+/// A game's bitrate field: empty follows the global setting (`Some(None)`),
+/// digits set its own value, anything else is ignored (`None`).
+pub fn parse_game_bitrate(text: &str) -> Option<Option<u32>> {
+    if text.trim().is_empty() {
+        Some(None)
+    } else if digits_only(text.trim()) {
+        parse_bitrate(text).map(Some)
+    } else {
+        None
+    }
+}
+
 /// Port field text as a nonzero port; `None` when empty, zero or out of range.
 pub fn parse_port(text: &str) -> Option<u16> {
     text.trim().parse::<u16>().ok().filter(|p| *p != 0)
@@ -336,6 +348,16 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn an_empty_game_bitrate_follows_the_global_one() {
+        assert_eq!(parse_game_bitrate(""), Some(None));
+        assert_eq!(parse_game_bitrate("  "), Some(None));
+        assert_eq!(parse_game_bitrate("0"), Some(Some(0)));
+        assert_eq!(parse_game_bitrate(" 40 "), Some(Some(40)));
+        assert_eq!(parse_game_bitrate("99999"), Some(Some(MAX_BITRATE_MBPS)));
+        assert_eq!(parse_game_bitrate("4x"), None);
+    }
 
     #[test]
     fn bitrate_is_clamped_and_empty_means_steam_default() {

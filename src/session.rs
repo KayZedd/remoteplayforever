@@ -177,23 +177,45 @@ pub struct Session {
     pub events: Receiver<HostEvent>,
 }
 
+/// Command line of the session host process (see the hidden flags in `main.rs`).
+pub(crate) fn host_args(
+    appid: u32,
+    desktop_stream: bool,
+    inputs: GuestInputs,
+    bitrate_mbps: u32,
+) -> Vec<String> {
+    let mut args = vec![
+        "--host-session".to_string(),
+        appid.to_string(),
+        "--bitrate".to_string(),
+        bitrate_mbps.to_string(),
+    ];
+    if desktop_stream {
+        args.push("--desktop-stream".into());
+    }
+    for (allowed, flag) in [
+        (inputs.keyboard, "--no-keyboard"),
+        (inputs.mouse, "--no-mouse"),
+        (inputs.controller, "--no-controller"),
+    ] {
+        if !allowed {
+            args.push(flag.into());
+        }
+    }
+    args
+}
+
 impl Session {
-    pub fn start(appid: u32, desktop_stream: bool, inputs: GuestInputs) -> Result<Self> {
+    /// `bitrate_mbps` is the host bitrate per guest for this session; 0 keeps Steam's setting.
+    pub fn start(
+        appid: u32,
+        desktop_stream: bool,
+        inputs: GuestInputs,
+        bitrate_mbps: u32,
+    ) -> Result<Self> {
         let exe = std::env::current_exe().context("current_exe")?;
         let mut cmd = Command::new(exe);
-        cmd.arg("--host-session").arg(appid.to_string());
-        if desktop_stream {
-            cmd.arg("--desktop-stream");
-        }
-        for (allowed, flag) in [
-            (inputs.keyboard, "--no-keyboard"),
-            (inputs.mouse, "--no-mouse"),
-            (inputs.controller, "--no-controller"),
-        ] {
-            if !allowed {
-                cmd.arg(flag);
-            }
-        }
+        cmd.args(host_args(appid, desktop_stream, inputs, bitrate_mbps));
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
