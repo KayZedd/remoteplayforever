@@ -235,6 +235,7 @@ fn run_app(cli: Cli, config: &mut config::Config) -> Result<()> {
     if cli.cli {
         if let Some(ref target) = cli.run {
             config.add_recent(target, &cli.args);
+            let _ = config.save();
             return ui::UI::launch_and_wait(config, target, &cli.args);
         }
         return ui::UI::main_menu(config.clone(), steam_inst);

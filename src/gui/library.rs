@@ -67,10 +67,7 @@ impl Filter {
     }
 }
 
-/// Windows paths compare case-insensitively.
-pub(super) fn same_path(a: &Path, b: &Path) -> bool {
-    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-}
+pub(super) use crate::config::same_path;
 
 /// Recent games first (most recent on top), then the remaining Steam games by name.
 /// A Steam game that was launched before keeps its Steam source and gains the recent data.
@@ -651,6 +648,7 @@ impl Shell {
                                 .tooltip(tr("Remove from the list", "Usuń z listy"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.config.remove_recent(&remove_path);
+                                    this.save_config();
                                     this.refresh_entries();
                                     cx.notify();
                                 })),

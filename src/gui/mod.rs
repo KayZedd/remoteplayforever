@@ -140,15 +140,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut config = Config::load();
-        let (steam_found, steam_apps, steam_path, demo) = if demo {
+        let config = Config::load();
+        let (config, steam_found, steam_apps, steam_path, demo) = if demo {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            let (steam, recent) = demo::library(now);
-            config.recent_games = recent;
-            config.recent_games.extend(demo::unplayed_others());
-            (true, steam, None, Some(demo::paths()))
+            let (config, steam) = demo::config(config, now);
+            (config, true, steam, None, Some(demo::paths()))
         } else {
             let steam_inst = SteamInstallation::detect().ok();
             let apps = steam_inst
@@ -156,7 +154,7 @@ impl Shell {
                 .map(|s| s.get_installed_apps())
                 .unwrap_or_default();
             let path = steam_inst.map(|s| s.steam_path);
-            (path.is_some(), apps, path, None)
+            (config, path.is_some(), apps, path, None)
         };
         let update_rx =
             (config.check_for_updates && demo.is_none()).then(crate::update::check_in_background);
@@ -363,9 +361,6 @@ impl Shell {
 
     fn save_config(&mut self) {
         crate::i18n::set_language(self.config.language);
-        if self.demo.is_some() {
-            return;
-        }
         if let Err(e) = self.config.save() {
             crate::runner::log(&format!("Saving settings failed: {e:#}"));
         }
@@ -507,6 +502,7 @@ impl Shell {
 
         let args: Vec<String> = args_str.split_whitespace().map(|s| s.to_string()).collect();
         self.config.add_recent(&path, &args);
+        self.save_config();
         if self.demo.is_none() {
             self.friends = crate::steam::friends();
         }

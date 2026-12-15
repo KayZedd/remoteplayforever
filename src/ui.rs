@@ -299,6 +299,7 @@ impl UI {
 
     fn launch_from_menu(config: &mut Config, path: &Path, args: &[String]) {
         config.add_recent(path, args);
+        let _ = config.save();
         if let Err(e) = Self::launch_and_wait(config, path, args) {
             println!(
                 "{} {e:#}",

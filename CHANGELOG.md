@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - Dependencies updated for RUSTSEC-2026-0592 (`url` 2.5.9).
 - The installer-free release asset is now named `remoteplayforever-X.Y.Z-portable.exe` (was `-x64.exe`) and is described in the release notes and README.
 
+### Fixed
+- A game launched again under a path with different letter case (`C:\Games\a.exe` vs `c:\games\A.EXE`) replaces its recent entry instead of adding a second one, and removing it from the list removes every case variant.
+
 ## [0.1.1] - 2026-11-02
 
 ### Added

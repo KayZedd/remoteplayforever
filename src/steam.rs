@@ -9,7 +9,7 @@ pub(crate) unsafe fn vfn(obj: *mut std::ffi::c_void, index: usize) -> *const std
     unsafe { *(*(obj as *const *const *const std::ffi::c_void)).add(index) }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamApp {
     pub appid: u32,
     pub name: String,

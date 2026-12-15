@@ -1,7 +1,7 @@
 //! `--demo`: made-up games and a played-back session, to try the window without Steam or real games.
 //! Nothing here touches the disk, Steam or the settings file.
 
-use crate::config::{RecentGame, format_utc};
+use crate::config::{Config, RecentGame, format_utc};
 use crate::i18n::tr;
 use crate::runner::{ActiveLaunch, LaunchPlan};
 use crate::session::HostEvent;
@@ -116,6 +116,16 @@ pub fn library(now: u64) -> (Vec<SteamApp>, Vec<RecentGame>) {
     (steam, recent)
 }
 
+/// The demo's config: the user's settings with the made-up recent list, marked read-only so the
+/// real settings file keeps the real list. Returns the made-up Steam games too.
+pub fn config(mut config: Config, now: u64) -> (Config, Vec<SteamApp>) {
+    let (steam, recent) = library(now);
+    config.recent_games = recent;
+    config.recent_games.extend(unplayed_others());
+    config.read_only = true;
+    (config, steam)
+}
+
 /// Every executable in the made-up library, including the added games that were never played.
 pub fn paths() -> Vec<PathBuf> {
     let (steam, _) = library(0);
@@ -226,6 +236,21 @@ mod tests {
         recent.extend(unplayed_others());
         let known = paths();
         build_entries(&recent, &steam, |p| known.iter().any(|k| k == p))
+    }
+
+    #[test]
+    fn the_demo_config_is_never_saved() {
+        let real = Config {
+            stream_bitrate_mbps: 30,
+            ..Config::default()
+        };
+        let (cfg, steam) = config(real, 1_800_000_000);
+        assert!(cfg.read_only);
+        assert_eq!(cfg.stream_bitrate_mbps, 30);
+        let (made_up_steam, mut made_up_recent) = library(1_800_000_000);
+        made_up_recent.extend(unplayed_others());
+        assert_eq!(cfg.recent_games, made_up_recent);
+        assert_eq!(steam, made_up_steam);
     }
 
     #[test]

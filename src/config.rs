@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::i18n::Language;
 use crate::session::GuestInputs;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentGame {
     pub name: String,
     pub path: PathBuf,
@@ -52,6 +52,9 @@ pub struct Config {
     pub check_for_updates: bool,
     pub recent_games: Vec<RecentGame>,
     pub library_view: LibraryView,
+    /// Never written to disk (`--demo`, whose library is made up).
+    #[serde(skip)]
+    pub read_only: bool,
 }
 
 impl Default for Config {
@@ -69,6 +72,7 @@ impl Default for Config {
             check_for_updates: true,
             recent_games: Vec::new(),
             library_view: LibraryView::Grid,
+            read_only: false,
         }
     }
 }
@@ -106,18 +110,26 @@ impl Config {
         default
     }
 
+    /// Write the config to [`Config::config_path`]; a read-only config is not written.
     pub fn save(&self) -> Result<()> {
-        let path = Self::config_path();
+        self.save_to(&Self::config_path())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<()> {
+        if self.read_only {
+            return Ok(());
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let content =
             serde_json::to_string_pretty(self).context("Could not serialize the config")?;
-        std::fs::write(&path, content)
+        std::fs::write(path, content)
             .with_context(|| format!("Could not write {}", path.display()))?;
         Ok(())
     }
 
+    /// Put `path` on top of the recent games. Only in memory: the caller saves.
     pub fn add_recent(&mut self, path: &Path, args: &[String]) {
         let path_buf = path.to_path_buf();
         let name = path
@@ -128,8 +140,7 @@ impl Config {
 
         let now = chrono_now();
 
-        // Remove previous entry with same path
-        self.recent_games.retain(|g| g.path != path_buf);
+        self.forget(path);
 
         self.recent_games.insert(
             0,
@@ -145,18 +156,15 @@ impl Config {
         if self.recent_games.len() > 15 {
             self.recent_games.truncate(15);
         }
-
-        let _ = self.save();
     }
 
-    /// Drop one entry from the recent games list.
+    /// Drop one entry from the recent games list. Only in memory: the caller saves.
     pub fn remove_recent(&mut self, path: &Path) {
         self.forget(path);
-        let _ = self.save();
     }
 
     fn forget(&mut self, path: &Path) {
-        self.recent_games.retain(|g| g.path != path);
+        self.recent_games.retain(|g| !same_path(&g.path, path));
     }
 
     pub fn resolve_controller_allowed(&self, target_path: &Path) -> bool {
@@ -175,6 +183,11 @@ impl Config {
             controller: self.resolve_controller_allowed(target_path),
         }
     }
+}
+
+/// Windows paths compare case-insensitively.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
 fn dirs_fallback() -> Option<PathBuf> {
@@ -263,9 +276,46 @@ mod tests {
                 last_played: String::new(),
             });
         }
-        cfg.forget(Path::new("b.exe"));
+        cfg.remove_recent(Path::new("B.EXE"));
         let names: Vec<_> = cfg.recent_games.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(names, ["a", "c"]);
+    }
+
+    #[test]
+    fn relaunching_a_game_under_another_case_moves_it_to_the_top_once() {
+        let mut cfg = Config::default();
+        cfg.add_recent(Path::new(r"C:\Games\a.exe"), &[]);
+        cfg.add_recent(Path::new(r"C:\Games\b.exe"), &[]);
+        cfg.add_recent(Path::new(r"c:\games\A.EXE"), &["-x".into()]);
+        let paths: Vec<_> = cfg.recent_games.iter().map(|g| g.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from(r"c:\games\A.EXE"),
+                PathBuf::from(r"C:\Games\b.exe")
+            ]
+        );
+        assert_eq!(cfg.recent_games[0].args, ["-x"]);
+    }
+
+    #[test]
+    fn a_read_only_config_is_never_written() {
+        let dir = std::env::temp_dir().join(format!("rpf-config-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut cfg = Config {
+            read_only: true,
+            ..Config::default()
+        };
+        cfg.add_recent(Path::new("game.exe"), &[]);
+        cfg.save_to(&path).unwrap();
+        assert!(!path.exists());
+
+        cfg.read_only = false;
+        cfg.save_to(&path).unwrap();
+        let saved: Config = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.recent_games.len(), 1);
+        assert!(!saved.read_only);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
