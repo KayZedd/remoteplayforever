@@ -35,6 +35,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The installer-free release asset is now named `remoteplayforever-X.Y.Z-portable.exe` (was `-x64.exe`) and is described in the release notes and README.
 
 ### Fixed
+- A window-only session could still share the whole desktop when an earlier session ended without turning desktop sharing back off: Steam keeps that switch for the whole client, so every session now sets it at start.
 - A game launched again under a path with different letter case (`C:\Games\a.exe` vs `c:\games\A.EXE`) replaces its recent entry instead of adding a second one, and removing it from the list removes every case variant.
 
 ## [0.1.1] - 2026-11-02

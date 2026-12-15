@@ -58,7 +58,8 @@ struct CallbackMsg {
     size: i32,
 }
 
-/// `RemotePlayPlayer_t` as the client expects it (40 bytes).
+/// `RemotePlayPlayer_t`. The client copies 36 bytes from the pointer; the struct is 40 so a
+/// read never runs past it.
 #[repr(C)]
 #[derive(Default)]
 struct RemotePlayPlayer {
@@ -66,6 +67,17 @@ struct RemotePlayPlayer {
     guest_id: u32,
     group_id: u32,
     reserved: [u64; 3],
+}
+
+const _: () = assert!(std::mem::size_of::<RemotePlayPlayer>() >= 36);
+
+/// Steam's "stream the desktop to Remote Play Together" flag, as `(at start, at teardown)`.
+/// The flag is one value for the whole Steam client, not per group, and it stays set until
+/// someone clears it or Steam restarts. A session therefore always states it at start: without
+/// that, a session that died with the flag on would make a later window-only session share the
+/// whole desktop. Off is Steam's default, so teardown only has to undo an "on".
+pub fn desktop_flag_plan(desktop_stream: bool) -> (bool, Option<bool>) {
+    (desktop_stream, desktop_stream.then_some(false))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -885,8 +897,8 @@ impl Host {
                 );
             }
         }
-        if self.desktop_stream {
-            self.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", false);
+        if let (_, Some(at_end)) = desktop_flag_plan(self.desktop_stream) {
+            self.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", at_end);
         }
         self.pump(Duration::from_millis(300));
         self.bitrate_override.take();
@@ -1023,10 +1035,12 @@ pub fn run_host(
         let _ = tx.send(HostCommand::Stop);
     });
 
-    if desktop_stream {
-        // Game is not tracked by Steam, so there is no hooked game window to capture.
-        host.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", true);
-    }
+    // State the flag either way: Steam keeps it for the whole client, so a crashed session would
+    // otherwise leave the desktop shared in a later window-only one.
+    let (at_start, _) = desktop_flag_plan(desktop_stream);
+    let before = host.call_u32("BStreamingDesktopToRemotePlayTogetherEnabled") & 0xff != 0;
+    host.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", at_start);
+    log(&format!("rpt: desktop stream flag {before} -> {at_start}"));
 
     status(tr(
         "Creating the Remote Play Together group...",
@@ -1062,6 +1076,13 @@ pub fn run_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_only_session_turns_the_desktop_stream_off_at_start() {
+        // A previous session may have died with the client-wide flag on.
+        assert_eq!(desktop_flag_plan(false), (false, None));
+        assert_eq!(desktop_flag_plan(true), (true, Some(false)));
+    }
 
     #[test]
     fn the_friend_list_is_not_written_to_the_log() {

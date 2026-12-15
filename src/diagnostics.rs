@@ -250,6 +250,10 @@ mod tests {
         let manifest = "\"steam_client_win64\"\n{\n\t\"version\"\t\t\"1734567890\"\n\t\"bootstrapperversion\"\t\"1\"\n}";
         assert_eq!(steam_client_version(manifest), Some("1734567890".into()));
         assert_eq!(steam_client_version("\"x\"\n{\n}"), None);
+        // The layout Valve's update server sends: platform key, then a block per package that
+        // has no "version" of its own.
+        let cdn = "\"win64\"\n{\n\t\"version\"\t\t\"1794536281\"\n\t\"ostype\"\t\t\"win10\"\n\t\"bins_win64\"\n\t{\n\t\t\"file\"\t\t\"bins_win64.zip.0\"\n\t\t\"size\"\t\t\"1\"\n\t}\n}";
+        assert_eq!(steam_client_version(cdn), Some("1794536281".into()));
     }
 
     #[test]
