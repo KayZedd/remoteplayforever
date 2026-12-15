@@ -72,20 +72,39 @@ pub fn report(facts: &Facts, config: &Config, log: &str, profile: Option<&str>) 
     redact(&out, profile)
 }
 
-/// Mask the user's profile folder, SteamID64s and invite links: the report is meant to be
-/// pasted in public.
+/// Link schemes masked whole: invite links come as `https://s.team/...`, but Steam may hand
+/// back other forms and the log has no link worth keeping.
+const LINK_SCHEMES: [&str; 3] = ["https://", "http://", "steam://"];
+
+/// Mask the user's profile folder, SteamID64s and links: the report is meant to be pasted in
+/// public.
 pub fn redact(text: &str, profile: Option<&str>) -> String {
     let mut text = text.to_string();
     if let Some(profile) = profile.filter(|p| p.len() > 3) {
-        text = replace_ignore_case(&text, profile, "%USERPROFILE%");
+        // Paths logged with `{:?}` have their backslashes doubled; some use forward slashes.
+        for form in [
+            profile.replace('\\', "\\\\"),
+            profile.to_string(),
+            profile.replace('\\', "/"),
+        ] {
+            text = replace_ignore_case(&text, &form, "%USERPROFILE%");
+        }
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
-    while let Some(start) = rest.find(|c: char| c.is_ascii_digit() || c == 'h') {
+    while let Some(start) =
+        rest.find(|c: char| c.is_ascii_digit() || matches!(c.to_ascii_lowercase(), 'h' | 's'))
+    {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
-        if rest.starts_with("https://s.team/") {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let is_link = LINK_SCHEMES.iter().any(|scheme| {
+            rest.get(..scheme.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+        });
+        if is_link {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+                .unwrap_or(rest.len());
             out.push_str("<invite link>");
             rest = &rest[end..];
             continue;
@@ -93,11 +112,11 @@ pub fn redact(text: &str, profile: Option<&str>) -> String {
         // A digit run is taken whole, so a longer number never matches by its middle.
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         let token = &rest[..digits.max(1)];
-        if digits == 17 && token.starts_with("7656119") {
-            out.push_str("<steamid>");
-        } else {
-            out.push_str(token);
-        }
+        let steam_id = digits == 17
+            && token
+                .parse::<u64>()
+                .is_ok_and(crate::steam_friends::is_individual);
+        out.push_str(if steam_id { "<steamid>" } else { token });
         rest = &rest[token.len()..];
     }
     out.push_str(rest);
@@ -200,6 +219,30 @@ mod tests {
         );
         assert_eq!(redact("no profile", None), "no profile");
         assert_eq!(redact("hh 12h", Some("ab")), "hh 12h");
+    }
+
+    #[test]
+    fn debug_formatted_and_forward_slash_profile_paths_are_masked() {
+        let text = r#"Args: ["C:\\Users\\Kim\\Downloads\\rpf.exe"] cfg c:/users/kim/x"#;
+        assert_eq!(
+            redact(text, Some(r"C:\Users\Kim")),
+            r#"Args: ["%USERPROFILE%\\Downloads\\rpf.exe"] cfg %USERPROFILE%/x"#
+        );
+    }
+
+    #[test]
+    fn newer_steam_ids_and_other_link_forms_are_masked() {
+        // Account ids past 2,039,734,271 give SteamID64s that no longer start with 7656119.
+        let newer = crate::steam::STEAM_ID_BASE + 3_000_000_000;
+        let text = format!(
+            "PLAYER 1 {newer} Kim\nlink STEAM://run/1/x and HTTPS://S.TEAM/p/AB-CD\n\
+             json {{\"link\":\"http://example.com/j\"}} sizes 10000000000000000"
+        );
+        assert_eq!(
+            redact(&text, None),
+            "PLAYER 1 <steamid> Kim\nlink <invite link> and <invite link>\n\
+             json {\"link\":\"<invite link>\"} sizes 10000000000000000"
+        );
     }
 
     #[test]

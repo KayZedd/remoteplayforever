@@ -122,23 +122,71 @@ impl PadNav {
     }
 }
 
-/// The input of the first connected pad that has one.
-#[cfg(windows)]
-pub fn read_pad() -> Option<PadInput> {
-    use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
-    (0..4).find_map(|user| {
-        // SAFETY: XInputGetState writes a whole XINPUT_STATE into the zeroed value.
-        let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
-        if unsafe { XInputGetState(user, &mut state) } != 0 {
-            return None;
+/// Whether the pad drives the library: the window is in front, no session runs (Steam
+/// hands guests' controllers to the host as XInput pads, and their presses are not ours)
+/// and no text field holds the keyboard.
+pub fn pad_listens(window_active: bool, session: bool, field_focused: bool) -> bool {
+    window_active && !session && !field_focused
+}
+
+/// XInput slots.
+const PAD_SLOTS: usize = 4;
+/// How often an empty slot is asked again: XInput is slow to answer for a missing pad.
+const PROBE_MS: u64 = 2_000;
+
+/// Reads XInput, asking empty slots only every [`PROBE_MS`].
+#[derive(Default)]
+pub struct PadReader {
+    connected: [bool; PAD_SLOTS],
+    next_probe: u64,
+}
+
+impl PadReader {
+    /// The input of the first connected pad that has one. `state` reads a slot as
+    /// (buttons, left stick x, left stick y), `None` when no pad is there.
+    pub fn read_with(
+        &mut self,
+        now_ms: u64,
+        mut state: impl FnMut(u32) -> Option<(u16, i16, i16)>,
+    ) -> Option<PadInput> {
+        let probe = now_ms >= self.next_probe;
+        if probe {
+            self.next_probe = now_ms + PROBE_MS;
         }
-        let pad = state.Gamepad;
-        pad_input(pad.wButtons, pad.sThumbLX, pad.sThumbLY)
-    })
+        let mut input = None;
+        for (slot, connected) in (0u32..).zip(self.connected.iter_mut()) {
+            if !*connected && !probe {
+                continue;
+            }
+            let read = state(slot);
+            *connected = read.is_some();
+            if input.is_none() {
+                input = read.and_then(|(buttons, lx, ly)| pad_input(buttons, lx, ly));
+            }
+        }
+        input
+    }
+
+    /// [`PadReader::read_with`] on the real XInput.
+    pub fn read(&mut self, now_ms: u64) -> Option<PadInput> {
+        self.read_with(now_ms, xinput_state)
+    }
+}
+
+#[cfg(windows)]
+fn xinput_state(slot: u32) -> Option<(u16, i16, i16)> {
+    use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+    // SAFETY: XInputGetState writes a whole XINPUT_STATE into the zeroed value.
+    let mut state: XINPUT_STATE = unsafe { std::mem::zeroed() };
+    if unsafe { XInputGetState(slot, &mut state) } != 0 {
+        return None;
+    }
+    let pad = state.Gamepad;
+    Some((pad.wButtons, pad.sThumbLX, pad.sThumbLY))
 }
 
 #[cfg(not(windows))]
-pub fn read_pad() -> Option<PadInput> {
+fn xinput_state(_slot: u32) -> Option<(u16, i16, i16)> {
     None
 }
 
@@ -146,6 +194,34 @@ pub fn read_pad() -> Option<PadInput> {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn the_pad_is_ignored_in_a_session_in_a_text_field_or_behind_other_windows() {
+        assert!(pad_listens(true, false, false));
+        assert!(!pad_listens(false, false, false));
+        assert!(!pad_listens(true, true, false));
+        assert!(!pad_listens(true, false, true));
+    }
+
+    #[test]
+    fn empty_slots_are_asked_again_only_every_probe_interval() {
+        let mut reader = PadReader::default();
+        let mut asked = Vec::new();
+        let read = |reader: &mut PadReader, now: u64, asked: &mut Vec<u32>| {
+            reader.read_with(now, |slot| {
+                asked.push(slot);
+                (slot == 1).then_some((BUTTON_A, 0, 0))
+            })
+        };
+        assert_eq!(read(&mut reader, 0, &mut asked), Some(PadInput::Confirm));
+        assert_eq!(asked, [0, 1, 2, 3]);
+        asked.clear();
+        assert_eq!(read(&mut reader, 50, &mut asked), Some(PadInput::Confirm));
+        assert_eq!(asked, [1], "only the connected pad between probes");
+        asked.clear();
+        read(&mut reader, PROBE_MS, &mut asked);
+        assert_eq!(asked, [0, 1, 2, 3]);
+    }
 
     #[test]
     fn grid_moves_stay_inside_rows_and_the_list() {

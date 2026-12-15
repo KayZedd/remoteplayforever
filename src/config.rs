@@ -62,6 +62,8 @@ pub struct GameSettings {
     pub favorite: bool,
     /// Saved argument lines to pick from before Play.
     pub arg_profiles: Vec<String>,
+    /// Minutes in all finished sessions, kept apart from the capped, clearable history.
+    pub session_minutes: u64,
 }
 
 impl GameSettings {
@@ -74,6 +76,7 @@ impl GameSettings {
             && self.cover.is_none()
             && !self.favorite
             && self.arg_profiles.is_empty()
+            && self.session_minutes == 0
     }
 }
 
@@ -206,9 +209,12 @@ impl Config {
         Ok(())
     }
 
-    /// Put `path` on top of the recent games. Only in memory: the caller saves.
-    /// Keep a finished session at the front of the history. Only in memory: the caller saves.
+    /// Keep a finished session at the front of the history and add its time to the game's
+    /// total. Only in memory: the caller saves.
     pub fn record_session(&mut self, record: SessionRecord) {
+        self.edit_game(&record.path, |g| {
+            g.session_minutes = g.session_minutes.saturating_add(record.minutes);
+        });
         self.history.insert(0, record);
         self.history.truncate(HISTORY_LIMIT);
     }
@@ -220,11 +226,13 @@ impl Config {
             .filter(move |r| same_path(&r.path, path))
     }
 
-    /// Minutes the game at `path` spent in recorded sessions.
+    /// Minutes the game at `path` spent in sessions, all of them: not only those still in the
+    /// history.
     pub fn session_minutes(&self, path: &Path) -> u64 {
-        self.sessions_of(path).map(|r| r.minutes).sum()
+        self.game(path).map_or(0, |g| g.session_minutes)
     }
 
+    /// Put `path` on top of the recent games. Only in memory: the caller saves.
     pub fn add_recent(&mut self, path: &Path, args: &[String]) {
         let path_buf = path.to_path_buf();
         let name = path
@@ -546,16 +554,28 @@ mod tests {
         }
         assert_eq!(cfg.history.len(), HISTORY_LIMIT);
         assert_eq!(cfg.history[0].minutes, HISTORY_LIMIT as u64 + 4);
-        // The 5 oldest (minutes 0..5) fell off; a.exe kept 6, 8, ..., 54.
+        // The 5 oldest (minutes 0..5) fell off the history but still count as play time.
+        assert_eq!(
+            cfg.sessions_of(Path::new("A.EXE"))
+                .map(|r| r.minutes)
+                .sum::<u64>(),
+            (6..=54).step_by(2).sum::<u64>()
+        );
         assert_eq!(
             cfg.session_minutes(Path::new("A.EXE")),
-            (6..=54).step_by(2).sum::<u64>()
+            (0..=54).step_by(2).sum::<u64>()
         );
         assert_eq!(
             cfg.sessions_of(Path::new("b.exe")).next().unwrap().minutes,
             53
         );
         assert_eq!(cfg.session_minutes(Path::new("c.exe")), 0);
+        cfg.history.clear();
+        assert_eq!(
+            cfg.session_minutes(Path::new("b.exe")),
+            (1..=53).step_by(2).sum::<u64>(),
+            "clearing the history keeps play time"
+        );
     }
 
     #[test]

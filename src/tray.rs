@@ -1,10 +1,14 @@
 //! The notification-area icon and the "new guest link" hotkey, both alive only during a session.
 //!
-//! Plain Win32 on one hidden message-only window instead of a tray crate: the window's own
-//! message loop (GPUI's) already runs on this thread and dispatches to it, and the two calls
-//! needed (`Shell_NotifyIconW`, `RegisterHotKey`) do not justify a menu toolkit.
+//! Plain Win32 on one hidden window instead of a tray crate: the window's own message loop
+//! (GPUI's) already runs on this thread and dispatches to it, and the two calls needed
+//! (`Shell_NotifyIconW`, `RegisterHotKey`) do not justify a menu toolkit.
+//!
+//! The window is a hidden top-level one, not message-only: only top-level windows get the
+//! `TaskbarCreated` broadcast that says Explorer restarted and the icon must be added again.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -16,9 +20,10 @@ use windows_sys::Win32::UI::Shell::{
     NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, IDI_APPLICATION, IsIconic,
-    LoadIconW, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
-    WM_APP, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IDI_APPLICATION, IsIconic, LoadIconW,
+    RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+    ShowWindow, WM_APP, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    WS_EX_TOOLWINDOW,
 };
 
 /// What the user asked for through the tray icon or the hotkey.
@@ -40,6 +45,18 @@ const CALLBACK: u32 = WM_APP + 1;
 thread_local! {
     /// Filled by the window procedure, drained by [`Tray::events`]; both run on the UI thread.
     static EVENTS: RefCell<Vec<TrayEvent>> = const { RefCell::new(Vec::new()) };
+    /// Set when Explorer restarted and dropped the icon; [`Tray::events`] adds it back.
+    static SHELL_RESTARTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The message Explorer broadcasts to top-level windows when the taskbar is (re)created.
+fn taskbar_created() -> u32 {
+    static MSG: OnceLock<u32> = OnceLock::new();
+    *MSG.get_or_init(|| {
+        let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+        // SAFETY: a valid NUL-terminated string.
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
 }
 
 /// Which event a message to the hidden window means.
@@ -64,6 +81,10 @@ unsafe extern "system" fn window_proc(
         EVENTS.with(|e| e.borrow_mut().push(event));
         return 0;
     }
+    if msg != 0 && msg == taskbar_created() {
+        SHELL_RESTARTED.set(true);
+        return 0;
+    }
     // SAFETY: forwarding the arguments the system passed in.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
@@ -72,8 +93,9 @@ fn take_events() -> Vec<TrayEvent> {
     EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
 }
 
-/// A hidden message-only window on this thread whose messages land in [`EVENTS`].
-fn message_window() -> Option<HWND> {
+/// A hidden window on this thread whose messages land in [`EVENTS`]. Never shown; the tool
+/// window style keeps it out of the taskbar and Alt+Tab all the same.
+fn hidden_window() -> Option<HWND> {
     let class: Vec<u16> = "RemotePlayForeverTray\0".encode_utf16().collect();
     // SAFETY: plain Win32 calls with valid, NUL-terminated strings; a second RegisterClassW
     // of the same class fails harmlessly.
@@ -87,7 +109,7 @@ fn message_window() -> Option<HWND> {
         };
         RegisterClassW(&wc);
         CreateWindowExW(
-            0,
+            WS_EX_TOOLWINDOW,
             class.as_ptr(),
             class.as_ptr(),
             0,
@@ -95,7 +117,7 @@ fn message_window() -> Option<HWND> {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
             instance,
             std::ptr::null(),
@@ -125,13 +147,15 @@ fn fill(field: &mut [u16], text: &str) {
 pub struct Tray {
     hwnd: HWND,
     hotkey: bool,
+    /// What `NIM_ADD` was given, to add the icon again after Explorer restarts.
+    added: NOTIFYICONDATAW,
 }
 
 impl Tray {
     /// Show the icon with `tooltip` and register the hotkey. [`Tray::has_hotkey`] says
     /// whether the hotkey could be had: another program may own it.
     pub fn new(tooltip: &str) -> Option<Self> {
-        let hwnd = message_window()?;
+        let hwnd = hidden_window()?;
         // SAFETY: plain Win32 calls on the window just created.
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
@@ -155,7 +179,12 @@ impl Tray {
                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                 HOTKEY_VK,
             ) != 0;
-            Some(Self { hwnd, hotkey })
+            SHELL_RESTARTED.set(false);
+            Some(Self {
+                hwnd,
+                hotkey,
+                added: data,
+            })
         }
     }
 
@@ -184,8 +213,13 @@ impl Tray {
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 
-    /// Clicks and hotkey presses since the last call.
+    /// Clicks and hotkey presses since the last call. Also puts the icon back when Explorer
+    /// restarted in between, so a hidden window can still be brought back.
     pub fn events(&self) -> Vec<TrayEvent> {
+        if SHELL_RESTARTED.replace(false) {
+            // SAFETY: the same data `new` added the icon with, for the window it owns.
+            unsafe { Shell_NotifyIconW(NIM_ADD, &self.added) };
+        }
         take_events()
     }
 }
@@ -202,6 +236,7 @@ impl Drop for Tray {
             DestroyWindow(self.hwnd);
         }
         EVENTS.with(|e| e.borrow_mut().clear());
+        SHELL_RESTARTED.set(false);
     }
 }
 
@@ -256,7 +291,7 @@ mod tests {
     #[test]
     fn messages_to_the_hidden_window_queue_events_in_order() {
         use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
-        let hwnd = message_window().expect("message-only window");
+        let hwnd = hidden_window().expect("hidden window");
         // SAFETY: SendMessageW runs the window procedure on this thread before returning.
         unsafe {
             SendMessageW(hwnd, CALLBACK, 0, WM_LBUTTONUP as LPARAM);
@@ -265,6 +300,14 @@ mod tests {
             SendMessageW(hwnd, CALLBACK, 0, 0x0200); // hovering the icon
         }
         assert_eq!(take_events(), [TrayEvent::Show, TrayEvent::NewLink]);
+        assert!(take_events().is_empty());
+        assert!(!SHELL_RESTARTED.get());
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, taskbar_created(), 0, 0) };
+        assert!(
+            SHELL_RESTARTED.replace(false),
+            "Explorer restart is noticed"
+        );
         assert!(take_events().is_empty());
         // SAFETY: the window was created above on this thread.
         unsafe { DestroyWindow(hwnd) };

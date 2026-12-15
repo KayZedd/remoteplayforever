@@ -1448,7 +1448,6 @@ impl Shell {
         )
     }
 
-    /// Segmented Auto / On / Off control bound to the guest controller setting; saves on change.
     /// The game's last sessions and, when its last guests are friends, "Play again with them".
     fn render_history(
         &self,
@@ -1545,6 +1544,7 @@ impl Shell {
             }))
     }
 
+    /// Segmented Auto / On / Off control bound to the guest controller setting; saves on change.
     pub(super) fn controller_segments(
         &self,
         id: &'static str,

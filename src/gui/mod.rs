@@ -49,7 +49,6 @@ enum Page {
     Settings,
 }
 
-/// Whether a game file is there: on disk, or in the demo library when `demo` is set.
 /// Seconds since 1970 (UTC).
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -78,20 +77,51 @@ fn load_steam() -> (Vec<SteamApp>, Option<PathBuf>) {
 
 /// A game's cover, in order: the picture the user picked here, the custom artwork set in Steam
 /// (for a non-Steam game, through its Steam shortcut), Steam's cached library art.
-fn resolve_cover(
+/// Art found for one game without the user's help: Steam's cover, else the exe's icon.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FoundArt {
+    cover: Option<PathBuf>,
+    icon: Option<PathBuf>,
+}
+
+/// What the library reads from Steam's files and the games' executables. Kept until
+/// [`Shell::load_library_disk`] runs again, so pinning, sorting or a cover pick only re-sort
+/// in memory instead of parsing `localconfig.vdf` on the UI thread.
+#[derive(Default)]
+struct LibraryDisk {
+    users: Vec<PathBuf>,
+    shortcuts: Vec<crate::steam_art::Shortcut>,
+    playtimes: std::collections::HashMap<u32, u64>,
+    art: std::collections::HashMap<PathBuf, FoundArt>,
+}
+
+impl LibraryDisk {
+    /// The art of `path`, found with `find` the first time it is asked for.
+    fn art(&mut self, path: &Path, find: impl FnOnce(&Self) -> FoundArt) -> FoundArt {
+        if let Some(art) = self.art.get(path) {
+            return art.clone();
+        }
+        let art = find(self);
+        self.art.insert(path.to_path_buf(), art.clone());
+        art
+    }
+}
+
+/// The picture the user picked for the game at `path`, while the file is still there.
+fn picked_cover(config: &Config, path: &Path) -> Option<PathBuf> {
+    config
+        .game(path)
+        .and_then(|g| g.cover.clone())
+        .filter(|p| p.is_file())
+}
+
+/// Steam's own cover of a game: custom grid art, then the library cache.
+fn found_cover(
     entry: &Entry,
-    config: &Config,
     steam_path: Option<&Path>,
     users: &[PathBuf],
     shortcuts: &[crate::steam_art::Shortcut],
 ) -> Option<PathBuf> {
-    let picked = config
-        .game(&entry.path)
-        .and_then(|g| g.cover.clone())
-        .filter(|p| p.is_file());
-    if picked.is_some() {
-        return picked;
-    }
     match entry.source {
         library::Source::Steam { appid } => crate::steam_art::grid_cover(users, appid)
             .or_else(|| steam_path.and_then(|s| crate::steam::library_cover(s, appid))),
@@ -100,6 +130,7 @@ fn resolve_cover(
     }
 }
 
+/// Whether a game file is there: on disk, or in the demo library when `demo` is set.
 fn game_exists(demo: Option<&[PathBuf]>, path: &Path) -> bool {
     demo.is_some_and(|known| known.iter().any(|k| library::same_path(k, path))) || path.is_file()
 }
@@ -183,6 +214,8 @@ pub struct Shell {
     hwnd: Option<isize>,
     /// Tray icon and hotkey while a session runs.
     tray: Option<crate::tray::Tray>,
+    /// Steam files and icons behind the library entries.
+    disk: LibraryDisk,
     /// Setting up the tray was tried for the current session (it may have failed).
     tray_tried: bool,
     /// The window is hidden to the tray.
@@ -380,13 +413,19 @@ impl Shell {
 
         let pad = cx.spawn_in(window, async move |this, cx| {
             let mut pad = nav::PadNav::default();
+            let mut reader = nav::PadReader::default();
             let started = std::time::Instant::now();
             loop {
                 cx.background_executor().timer(PAD_POLL).await;
                 let alive = this.update_in(cx, |this, window, cx| {
-                    // Only the window in front listens, so a game played on the pad is left alone.
-                    let input = window.is_window_active().then(nav::read_pad).flatten();
                     let now = started.elapsed().as_millis() as u64;
+                    let field_focused = window.focused(cx).is_some_and(|f| f != this.focus);
+                    let listens = nav::pad_listens(
+                        window.is_window_active(),
+                        this.session_active(),
+                        field_focused,
+                    );
+                    let input = if listens { reader.read(now) } else { None };
                     if let Some(input) = pad.update(input, now) {
                         this.navigate(input, window, cx);
                     }
@@ -418,6 +457,7 @@ impl Shell {
             notice: None,
             hwnd: window_hwnd(window),
             tray: None,
+            disk: LibraryDisk::default(),
             tray_tried: false,
             hidden: false,
             focus: cx.focus_handle(),
@@ -432,6 +472,7 @@ impl Shell {
             _poll: poll,
             _pad: pad,
         };
+        shell.load_library_disk();
         shell.refresh_entries();
         shell.refresh_placeholders(window, cx);
         window.focus(&shell.focus, cx);
@@ -539,6 +580,8 @@ impl Shell {
             };
             self.config.record_session(record);
             self.save_config();
+            // Steam has new play time for its own games now.
+            self.load_library_disk();
             self.refresh_entries();
         }
         changed
@@ -622,37 +665,48 @@ impl Shell {
         }
     }
 
+    /// Read Steam's user folders, shortcuts and play times, and forget the art found so far.
+    fn load_library_disk(&mut self) {
+        let users = self.steam_path.as_deref().map_or_else(Vec::new, |steam| {
+            crate::steam_art::user_dirs(steam, crate::steam::active_user())
+        });
+        self.disk = LibraryDisk {
+            shortcuts: crate::steam_art::shortcuts(&users),
+            playtimes: crate::steam::playtimes(&users),
+            users,
+            art: Default::default(),
+        };
+    }
+
+    /// Rebuild the library list from the config and what [`Shell::load_library_disk`] read.
     fn refresh_entries(&mut self) {
         let demo = self.demo.as_deref();
         self.entries = library::build_entries(&self.config.recent_games, &self.steam_apps, |p| {
             game_exists(demo, p)
         });
-        let users = self.steam_path.as_deref().map_or_else(Vec::new, |steam| {
-            crate::steam_art::user_dirs(steam, crate::steam::active_user())
-        });
-        let shortcuts = crate::steam_art::shortcuts(&users);
-        let playtimes = crate::steam::playtimes(&users);
         let icons = Config::config_path().parent().map(|dir| dir.join("icons"));
+        let steam_path = self.steam_path.as_deref();
         for entry in &mut self.entries {
             entry.favorite = self.config.game(&entry.path).is_some_and(|g| g.favorite);
             // Steam counts its own games (sessions included); others count our sessions.
             entry.play_minutes = match entry.source {
-                library::Source::Steam { appid } => playtimes.get(&appid).copied().unwrap_or(0),
+                library::Source::Steam { appid } => {
+                    self.disk.playtimes.get(&appid).copied().unwrap_or(0)
+                }
                 _ => self.config.session_minutes(&entry.path),
             };
-            entry.cover = resolve_cover(
-                entry,
-                &self.config,
-                self.steam_path.as_deref(),
-                &users,
-                &shortcuts,
-            );
-            // Demo games have no files to take an icon from.
-            if entry.cover.is_none() && demo.is_none() {
-                entry.icon = icons
-                    .as_deref()
-                    .and_then(|dir| crate::exe_icon::cached(&entry.path, dir));
-            }
+            let found = self.disk.art(&entry.path, |disk| {
+                let cover = found_cover(entry, steam_path, &disk.users, &disk.shortcuts);
+                // Demo games have no files to take an icon from.
+                let icon = match (&cover, demo, icons.as_deref()) {
+                    (None, None, Some(dir)) => crate::exe_icon::cached(&entry.path, dir),
+                    _ => None,
+                };
+                FoundArt { cover, icon }
+            });
+            let picked = picked_cover(&self.config, &entry.path);
+            entry.icon = if picked.is_none() { found.icon } else { None };
+            entry.cover = picked.or(found.cover);
         }
         library::sort_entries(&mut self.entries, self.config.library_sort);
     }
@@ -680,6 +734,7 @@ impl Shell {
                 self.friends = crate::steam::friends();
             }
         }
+        self.load_library_disk();
         self.refresh_entries();
         let now = self.entries.len();
         self.notice = Some((
@@ -1357,8 +1412,10 @@ mod tests {
             exe: PathBuf::from(r"C:\Emu\emu.exe"),
         }];
         let mut config = Config::default();
-        let cover =
-            |e: &Entry, config: &Config| resolve_cover(e, config, Some(&root), &users, &shortcuts);
+        let cover = |e: &Entry, config: &Config| {
+            picked_cover(config, &e.path)
+                .or_else(|| found_cover(e, Some(&root), &users, &shortcuts))
+        };
 
         let steam10 = entry(r"C:\S\ten.exe", library::Source::Steam { appid: 10 });
         let steam20 = entry(r"C:\S\twenty.exe", library::Source::Steam { appid: 20 });
@@ -1378,6 +1435,29 @@ mod tests {
         // A picked picture that was deleted falls back to what is found.
         assert_eq!(cover(&other, &config), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn found_art_is_looked_up_once_per_game_until_the_disk_is_read_again() {
+        let mut disk = LibraryDisk::default();
+        let mut lookups = 0;
+        let art = FoundArt {
+            cover: Some(PathBuf::from("c.png")),
+            icon: None,
+        };
+        for _ in 0..3 {
+            let got = disk.art(Path::new("a.exe"), |_| {
+                lookups += 1;
+                art.clone()
+            });
+            assert_eq!(got, art);
+        }
+        assert_eq!(lookups, 1);
+        disk.art(Path::new("b.exe"), |_| {
+            lookups += 1;
+            FoundArt::default()
+        });
+        assert_eq!(lookups, 2);
     }
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {

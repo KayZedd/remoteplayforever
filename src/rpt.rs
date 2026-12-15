@@ -309,10 +309,19 @@ fn unsupported(what: &str) -> String {
 
 fn emit(ev: HostEvent) {
     let line = ev.to_line();
-    log(&format!("rpt: {line}"));
+    log(&format!("rpt: {}", log_line(&ev, &line)));
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+/// What `launch.log` keeps of an event line. The friend list is left out: it names every
+/// friend, is resent on each presence change and the log ends up in public bug reports.
+fn log_line<'a>(ev: &HostEvent, line: &'a str) -> std::borrow::Cow<'a, str> {
+    match ev {
+        HostEvent::Friends(list) => format!("FRIENDS ({} friends, not logged)", list.len()).into(),
+        _ => line.into(),
+    }
 }
 
 fn status(msg: impl Into<String>) {
@@ -1053,6 +1062,20 @@ pub fn run_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_friend_list_is_not_written_to_the_log() {
+        use crate::session::{FriendState, Presence};
+        let ev = HostEvent::Friends(vec![FriendState {
+            steam: STEAM_ID_BASE + 5,
+            name: "Zosia".into(),
+            presence: Presence::Online,
+        }]);
+        let logged = log_line(&ev, &ev.to_line()).into_owned();
+        assert_eq!(logged, "FRIENDS (1 friends, not logged)");
+        let ev = HostEvent::Status("Remote Play ready".into());
+        assert_eq!(log_line(&ev, &ev.to_line()), ev.to_line());
+    }
 
     #[test]
     fn bitrate_is_restored_on_scope_exit_and_unwind() {
