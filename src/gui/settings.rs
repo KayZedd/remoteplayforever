@@ -309,6 +309,22 @@ impl Shell {
                         }),
                         cx,
                     ))
+                    .when(config.window_stream, |this| {
+                        this.child(row(
+                            tr(
+                                "Share the desktop if Steam misses the game window",
+                                "Udostępnij pulpit, jeśli Steam nie złapie okna gry",
+                            ),
+                            Some(tr(
+                                "When Steam has not picked up the game within 45 s, guests get the whole desktop. Off: they see Steam's placeholder until it does.",
+                                "Gdy Steam nie złapie gry w ciągu 45 s, goście dostają cały pulpit. Wyłączone: widzą obrazek zastępczy Steama, dopóki tego nie zrobi.",
+                            )),
+                            switch("window-fallback", config.window_fallback(), |c, v| {
+                                c.set_window_fallback(v)
+                            }),
+                            cx,
+                        ))
+                    })
                     .child(row(
                         tr(
                             "Check GitHub for a new version on start",

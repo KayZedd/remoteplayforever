@@ -62,6 +62,9 @@ pub enum GuestControllerMode {
     Enabled,
 }
 
+/// Default for [`Config::window_bind_timeout_secs`].
+pub const WINDOW_BIND_TIMEOUT_SECS: u32 = 45;
+
 /// Sessions kept in [`Config::history`], newest first.
 pub const HISTORY_LIMIT: usize = 50;
 
@@ -196,7 +199,7 @@ impl Default for Config {
             check_for_updates: true,
             hide_during_session: false,
             window_stream: false,
-            window_bind_timeout_secs: 45,
+            window_bind_timeout_secs: WINDOW_BIND_TIMEOUT_SECS,
             recent_games: Vec::new(),
             library_view: LibraryView::Grid,
             library_sort: LibrarySort::Recent,
@@ -208,6 +211,20 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether a window-only session falls back to the desktop (the Settings switch).
+    pub fn window_fallback(&self) -> bool {
+        self.window_bind_timeout_secs != 0
+    }
+
+    /// Turning the switch on restores the default wait unless `config.json` set its own.
+    pub fn set_window_fallback(&mut self, on: bool) {
+        self.window_bind_timeout_secs = match (on, self.window_bind_timeout_secs) {
+            (false, _) => 0,
+            (true, 0) => WINDOW_BIND_TIMEOUT_SECS,
+            (true, secs) => secs,
+        };
+    }
+
     pub fn stream_bitrate_kbps(mbps: u32) -> Result<Option<i32>> {
         match mbps {
             0 => Ok(None),
@@ -452,6 +469,20 @@ pub(crate) fn format_utc(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_fallback_switch_keeps_a_custom_wait_and_off_means_zero() {
+        let mut cfg = Config::default();
+        assert!(cfg.window_fallback());
+        cfg.set_window_fallback(false);
+        assert_eq!(cfg.window_bind_timeout_secs, 0);
+        assert!(!cfg.window_fallback());
+        cfg.set_window_fallback(true);
+        assert_eq!(cfg.window_bind_timeout_secs, WINDOW_BIND_TIMEOUT_SECS);
+        cfg.window_bind_timeout_secs = 120;
+        cfg.set_window_fallback(true);
+        assert_eq!(cfg.window_bind_timeout_secs, 120);
+    }
 
     #[test]
     fn stream_quality_maps_to_steams_quality_values_and_round_trips() {
