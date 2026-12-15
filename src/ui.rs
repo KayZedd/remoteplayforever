@@ -181,7 +181,10 @@ impl UI {
 
         while let Some(event) = launch.wait_event() {
             match event {
-                HostEvent::MotionDisabled | HostEvent::Invited(_) | HostEvent::Friends(_) => {}
+                HostEvent::MotionDisabled
+                | HostEvent::Invited(_)
+                | HostEvent::Pad { .. }
+                | HostEvent::Friends(_) => {}
                 HostEvent::Status(msg) => println!("⏳ {msg}"),
                 HostEvent::Link(url) => {
                     if config.copy_link_automatically {

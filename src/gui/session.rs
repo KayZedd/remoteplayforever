@@ -28,7 +28,38 @@ pub struct SessionView {
     pub guests: Vec<String>,
     /// Friends (SteamID64) Steam sent an invite to.
     pub invited: Vec<u64>,
+    /// Who Steam says holds each gamepad slot (0-based): `(steam, guest id)`.
+    pub pads: std::collections::BTreeMap<u32, (u64, u32)>,
     pub finished: bool,
+}
+
+/// Gamepad slots offered for moving controllers, as in Steam's Remote Play Together window.
+pub const PAD_SLOTS: u32 = 4;
+
+/// Who holds a gamepad slot, for the pad row: "You" for the host's account (`host`), a friend's
+/// name, "Guest N" for a link guest without a Steam account, "Steam user" for another account,
+/// "-" when Steam has not said.
+pub fn pad_owner(owner: Option<(u64, u32)>, host: u64, friends: &[crate::steam::Friend]) -> String {
+    match owner {
+        None => "-".into(),
+        Some((0, guest)) => format!("{} {guest}", tr("Guest", "Gość")),
+        Some((steam, _)) if steam == host => tr("You", "Ty").into(),
+        Some((steam, _)) => friends
+            .iter()
+            .find(|f| f.steam == steam && !f.name.is_empty())
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| tr("Steam user", "Użytkownik Steam").into()),
+    }
+}
+
+/// What a click on pad slot `slot` does with the slot picked before it: pick it, unpick it, or
+/// swap the two (and unpick).
+pub fn pad_click(picked: Option<u32>, slot: u32) -> (Option<u32>, Option<(u32, u32)>) {
+    match picked {
+        None => (Some(slot), None),
+        Some(p) if p == slot => (None, None),
+        Some(p) => (None, Some((p, slot))),
+    }
 }
 
 impl SessionView {
@@ -74,6 +105,16 @@ impl SessionView {
                     self.guests.push(name);
                 }
             }
+            HostEvent::Pad {
+                slot,
+                steam: 0,
+                guest: 0,
+            } => {
+                self.pads.remove(&slot);
+            }
+            HostEvent::Pad { slot, steam, guest } => {
+                self.pads.insert(slot, (steam, guest));
+            }
             HostEvent::Invited(steam) => {
                 if !self.invited.contains(&steam) {
                     self.invited.push(steam);
@@ -115,6 +156,10 @@ pub struct ActiveSession {
     pub players: Vec<crate::config::SessionGuest>,
     /// Friends (SteamID64) to invite as soon as the session is live ("Play again").
     pub pending_invites: Vec<u64>,
+    /// Pad slot picked in the pad row; the next slot clicked swaps with it.
+    pub pad_pick: Option<u32>,
+    /// The host's SteamID64 (0 when unknown), to name the host's own pad.
+    pub host_steam: u64,
 }
 
 impl ActiveSession {
@@ -124,6 +169,65 @@ impl ActiveSession {
             InputKind::Mouse => &mut self.mouse,
             InputKind::Controller => &mut self.controller,
         }
+    }
+}
+
+impl Shell {
+    /// Gamepad slots 1-4 and who holds each. Click one slot, then another, to swap their
+    /// controllers (player 1 in the game is slot 1).
+    fn pad_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(session) = self.session.as_ref() else {
+            return div().into_any_element();
+        };
+        let picked = session.pad_pick;
+        let slots = (0..PAD_SLOTS).map(|slot| {
+            let owner = pad_owner(
+                session.view.pads.get(&slot).copied(),
+                session.host_steam,
+                &self.friends,
+            );
+            let selected = picked == Some(slot);
+            let mut button = Button::new(("pad-slot", slot as usize))
+                .small()
+                .label(format!("{} {}", slot + 1, owner))
+                .tooltip(tr(
+                    "Click a pad, then another one, to swap them",
+                    "Kliknij pad, potem drugi, żeby je zamienić",
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = this.session.as_mut() {
+                        let (pick, swap) = pad_click(s.pad_pick, slot);
+                        s.pad_pick = pick;
+                        if let Some((a, b)) = swap {
+                            s.launch.send(HostCommand::SwapPads(a, b));
+                        }
+                    }
+                    cx.notify();
+                }));
+            button = if selected {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            button
+        });
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .child(tr("Pads", "Pady")),
+            )
+            .children(slots)
+            .into_any_element()
     }
 }
 
@@ -462,6 +566,9 @@ impl Shell {
                             })),
                     ),
             );
+            if session.controller {
+                dock = dock.child(self.pad_row(cx));
+            }
         }
 
         if session.launch.plan == LaunchPlan::External {
@@ -611,6 +718,71 @@ mod tests {
         assert_eq!(view.invited, [9, 4]);
         assert!(view.status.starts_with("Invite sent"));
         assert!(view.link.is_none());
+    }
+
+    #[test]
+    fn pads_follow_steams_slot_reports() {
+        let mut view = SessionView::default();
+        view.apply(
+            HostEvent::Pad {
+                slot: 0,
+                steam: 7,
+                guest: 0,
+            },
+            true,
+        );
+        view.apply(
+            HostEvent::Pad {
+                slot: 1,
+                steam: 0,
+                guest: 2,
+            },
+            true,
+        );
+        view.apply(
+            HostEvent::Pad {
+                slot: 0,
+                steam: 0,
+                guest: 2,
+            },
+            true,
+        );
+        assert_eq!(view.pads.get(&0), Some(&(0, 2)));
+        assert_eq!(view.pads.get(&1), Some(&(0, 2)));
+        view.apply(
+            HostEvent::Pad {
+                slot: 1,
+                steam: 0,
+                guest: 0,
+            },
+            true,
+        );
+        assert_eq!(view.pads.get(&1), None);
+        assert!(view.link.is_none());
+    }
+
+    #[test]
+    fn pad_owner_names_friends_and_link_guests() {
+        let friends = [crate::steam::Friend {
+            steam: 7,
+            name: "Ala".into(),
+            avatar: None,
+            presence: None,
+        }];
+        assert_eq!(pad_owner(Some((7, 0)), 9, &friends), "Ala");
+        assert_eq!(pad_owner(Some((9, 0)), 9, &friends), "You");
+        assert_eq!(pad_owner(Some((0, 3)), 9, &friends), "Guest 3");
+        assert_eq!(pad_owner(Some((8, 0)), 9, &friends), "Steam user");
+        assert_eq!(pad_owner(None, 9, &friends), "-");
+        // An unknown host (0) never claims a link guest's slot.
+        assert_eq!(pad_owner(Some((0, 3)), 0, &friends), "Guest 3");
+    }
+
+    #[test]
+    fn two_clicks_swap_pads_and_one_click_back_unpicks() {
+        assert_eq!(pad_click(None, 2), (Some(2), None));
+        assert_eq!(pad_click(Some(2), 2), (None, None));
+        assert_eq!(pad_click(Some(2), 0), (None, Some((2, 0))));
     }
 
     #[test]

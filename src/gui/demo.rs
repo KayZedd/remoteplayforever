@@ -166,6 +166,9 @@ pub fn friends() -> Vec<Friend> {
 }
 
 /// The same friends as the session host reports them, with presence.
+/// The demo host's SteamID64, for its own pad.
+pub const HOST_STEAM: u64 = 7;
+
 fn friend_states() -> Vec<FriendState> {
     let presences = [
         Presence::Online,
@@ -246,6 +249,30 @@ pub fn launch(plan: LaunchPlan, game_name: String) -> ActiveLaunch {
                 slot: 2,
                 steam: 0,
                 name: "Kuba".into(),
+            },
+        ),
+        (
+            s(0),
+            HostEvent::Pad {
+                slot: 0,
+                steam: HOST_STEAM,
+                guest: 0,
+            },
+        ),
+        (
+            s(0),
+            HostEvent::Pad {
+                slot: 1,
+                steam: 0,
+                guest: 1,
+            },
+        ),
+        (
+            s(0),
+            HostEvent::Pad {
+                slot: 2,
+                steam: 0,
+                guest: 2,
             },
         ),
     ];

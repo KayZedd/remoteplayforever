@@ -61,6 +61,14 @@ pub enum HostEvent {
     },
     /// Steam accepted an invite to this friend (SteamID64).
     Invited(u64),
+    /// Steam put a controller of this player in gamepad slot `slot` (0-based; slot 0 is
+    /// player 1 in the game). `steam` 0 with a `guest` id is a link guest without an account;
+    /// `steam` 0 and `guest` 0 is a free slot.
+    Pad {
+        slot: u32,
+        steam: u64,
+        guest: u32,
+    },
     /// The whole friend list, as the Steam client knows it now.
     Friends(Vec<FriendState>),
     Error(String),
@@ -80,6 +88,9 @@ pub enum HostCommand {
     ShowInviteUi,
     SetMotion(bool),
     SetInput(InputKind, bool),
+    /// Swap the controllers in two gamepad slots (0-based), like dragging a controller to
+    /// another player in Steam's Remote Play Together window.
+    SwapPads(u32, u32),
     Stop,
 }
 
@@ -98,6 +109,7 @@ impl HostEvent {
                 format!("PLAYER {slot} {steam} {}", one_line(name))
             }
             HostEvent::Invited(steam) => format!("INVITED {steam}"),
+            HostEvent::Pad { slot, steam, guest } => format!("PAD {slot} {steam} {guest}"),
             HostEvent::Friends(list) => format!(
                 "FRIENDS {}",
                 serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
@@ -125,6 +137,14 @@ impl HostEvent {
                 Some(HostEvent::Player { slot, steam, name })
             }
             "INVITED" => Some(HostEvent::Invited(rest.trim().parse().ok()?)),
+            "PAD" => {
+                let mut it = rest.split_whitespace();
+                Some(HostEvent::Pad {
+                    slot: it.next()?.parse().ok()?,
+                    steam: it.next()?.parse().ok()?,
+                    guest: it.next()?.parse().ok()?,
+                })
+            }
             "FRIENDS" => Some(HostEvent::Friends(serde_json::from_str(rest).ok()?)),
             "ERROR" => Some(HostEvent::Error(rest.to_string())),
             "WARNING" if !rest.is_empty() => Some(HostEvent::Warning(rest.to_string())),
@@ -144,6 +164,7 @@ impl HostCommand {
             HostCommand::ShowInviteUi => "INVITE_UI".to_string(),
             HostCommand::SetMotion(on) => format!("MOTION {}", u8::from(on)),
             HostCommand::Stop => "STOP".to_string(),
+            HostCommand::SwapPads(a, b) => format!("SWAP_PAD {a} {b}"),
             HostCommand::SetInput(kind, on) => {
                 let k = match kind {
                     InputKind::Keyboard => "KBD",
@@ -164,6 +185,11 @@ impl HostCommand {
             "INVITE" => Some(HostCommand::Invite(it.clone().next()?.parse().ok()?)),
             "INVITE_UI" => Some(HostCommand::ShowInviteUi),
             "STOP" => Some(HostCommand::Stop),
+            "SWAP_PAD" => {
+                let a = it.next()?.parse().ok()?;
+                let b = it.next()?.parse().ok()?;
+                Some(HostCommand::SwapPads(a, b))
+            }
             "KBD" => Some(HostCommand::SetInput(InputKind::Keyboard, on()?)),
             "MOUSE" => Some(HostCommand::SetInput(InputKind::Mouse, on()?)),
             "MOTION" => Some(HostCommand::SetMotion(on()?)),
@@ -316,6 +342,16 @@ mod tests {
                 name: "Player 2".into(),
             },
             HostEvent::Invited(76561198000000002),
+            HostEvent::Pad {
+                slot: 1,
+                steam: 76561198000000001,
+                guest: 0,
+            },
+            HostEvent::Pad {
+                slot: 3,
+                steam: 0,
+                guest: 2,
+            },
             HostEvent::Friends(vec![
                 FriendState {
                     steam: 76561198000000003,
@@ -369,6 +405,8 @@ mod tests {
             HostCommand::SetInput(InputKind::Keyboard, true),
             HostCommand::SetInput(InputKind::Mouse, false),
             HostCommand::SetInput(InputKind::Controller, true),
+            HostCommand::SwapPads(0, 1),
+            HostCommand::SwapPads(3, 2),
         ];
         for cmd in cmds {
             assert_eq!(HostCommand::parse(&cmd.to_line()), Some(cmd));
@@ -377,5 +415,7 @@ mod tests {
         assert_eq!(HostCommand::parse("INVITE"), None);
         assert_eq!(HostCommand::parse("INVITE friend"), None);
         assert_eq!(HostCommand::parse("nonsense 1"), None);
+        assert_eq!(HostCommand::parse("SWAP_PAD 1"), None);
+        assert_eq!(HostCommand::parse("SWAP_PAD -1 2"), None);
     }
 }

@@ -1143,6 +1143,15 @@ impl Shell {
                     live_since: None,
                     players: Vec::new(),
                     pending_invites: Vec::new(),
+                    pad_pick: None,
+                    host_steam: if self.demo.is_some() {
+                        demo::HOST_STEAM
+                    } else {
+                        match crate::steam::active_user() {
+                            0 => 0,
+                            account => crate::steam::STEAM_ID_BASE + u64::from(account),
+                        }
+                    },
                 });
             }
             Err(e) => {

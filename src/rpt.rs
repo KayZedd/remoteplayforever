@@ -39,6 +39,16 @@ const CB_MEMBERSHIP: [i32; 5] = [1_100_017, 1_100_026, 1_100_032, 1_100_033, 1_1
 /// `IClientEngine::GetIClientRemoteClientManager`. The engine object is not an IPC stub, so it
 /// carries no name strings; the result is validated by name before any use (see `Host::attach`).
 const ENGINE_GET_REMOTE_CLIENT_MANAGER: usize = 56;
+/// `IClientEngine::GetIClientController(pipe)`: Steam Input. Steam's own window moves a Remote
+/// Play controller with `GetGamepadIndexChangeCounter` + `BSwapGamepadIndex` here (steamui.dll's
+/// `RemotePlay.MoveControllerToSlot` handler, client 1794536281). Validated by name like the
+/// Remote Play manager.
+const ENGINE_GET_CONTROLLER: usize = 66;
+const CONTROLLER_METHODS: [&str; 2] = ["GetGamepadIndexChangeCounter", "BSwapGamepadIndex"];
+/// A player's controller got a gamepad slot: `RemotePlayPlayer_t` and the 0-based slot at 36.
+const CB_CONTROLLER_INDEX: i32 = 1_100_030;
+/// Slot of a callback 1100030 payload.
+const PAD_SLOT_OFFSET: usize = 36;
 const REQUIRED_METHODS: [&str; 4] = [
     "BCreateRemotePlayGroup",
     "GetLocalRemotePlayTogetherGroupID",
@@ -461,6 +471,16 @@ pub fn streaming_guest(payload: &[u8], live_group: u32, host_steam: u64) -> Opti
         .then_some(Guest { steam, guest_id })
 }
 
+/// `(slot, steam, guest)` from a controller-index callback (1100030) for `live_group`: Steam put
+/// that player's controller in gamepad slot `slot` (0-based).
+pub fn parse_pad(payload: &[u8], live_group: u32) -> Option<(u32, u64, u32)> {
+    let steam = read_u64(payload, 0)?;
+    let guest = read_u32(payload, 8)?;
+    let group = read_u32(payload, 12)?;
+    let slot = read_u32(payload, PAD_SLOT_OFFSET)?;
+    (live_group != 0 && group == live_group && slot < 16).then_some((slot, steam, guest))
+}
+
 /// The setter calls that give a player the input permissions in `want`. All three are written
 /// every time: Steam has no getter this process can call (see [`IN_PROCESS_ONLY`]).
 pub fn input_changes(want: GuestInputs) -> [(&'static str, bool); 3] {
@@ -523,6 +543,11 @@ struct Host {
     sent_friends: Option<Vec<crate::session::FriendState>>,
     /// Friends invited whose invite Steam has not answered yet, with when they were invited.
     pending_invites: Vec<(u64, Instant)>,
+    /// `IClientController` with `CONTROLLER_METHODS` resolved, or `None` when this Steam build
+    /// does not have them (pads then cannot be moved from the window).
+    controller: Option<(*mut c_void, HashMap<String, usize>)>,
+    /// Who Steam says holds each gamepad slot, as last sent to the window.
+    pads: HashMap<u32, (u64, u32)>,
 }
 
 type SetBitrateFn = unsafe extern "C" fn(*mut c_void, i32);
@@ -728,6 +753,28 @@ impl Host {
                 return Err(unsupported(missing));
             }
 
+            let controller = {
+                let get: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void =
+                    std::mem::transmute(vfn(engine, ENGINE_GET_CONTROLLER));
+                let object = get(engine, pipe);
+                let vt = if object.is_null() {
+                    0
+                } else {
+                    *(object as *const usize)
+                };
+                let names = if vt >= base && vt < base + image.len() {
+                    scan_vtable_names(image, base, vt - base)
+                } else {
+                    HashMap::new()
+                };
+                if CONTROLLER_METHODS.iter().all(|m| names.contains_key(*m)) {
+                    Some((object, names))
+                } else {
+                    log("rpt: IClientController not found; pads cannot be moved from the window");
+                    None
+                }
+            };
+
             let host_steam = match crate::steam::active_user() {
                 0 => 0,
                 account => STEAM_ID_BASE + account as u64,
@@ -752,6 +799,8 @@ impl Host {
                 window_watch: None,
                 sent_friends: None,
                 pending_invites: Vec::new(),
+                controller,
+                pads: HashMap::new(),
             })
         }
     }
@@ -957,6 +1006,12 @@ impl Host {
                 payload.len()
             ));
         }
+        if id == CB_CONTROLLER_INDEX
+            && let Some((slot, steam, guest)) = parse_pad(payload, self.group())
+            && self.pads.insert(slot, (steam, guest)) != Some((steam, guest))
+        {
+            emit(HostEvent::Pad { slot, steam, guest });
+        }
         if id == CB_STREAM_ACTIVE && !self.guest_connected {
             self.guest_connected = true;
             emit(HostEvent::GuestConnected);
@@ -1109,6 +1164,47 @@ impl Host {
             self.appid
         ));
         Some(created)
+    }
+
+    /// Swap the controllers in gamepad slots `a` and `b`, as dragging a controller to another
+    /// player in Steam's Remote Play Together window does.
+    fn swap_pads(&mut self, a: u32, b: u32) {
+        let Some((object, names)) = &self.controller else {
+            return;
+        };
+        let (Some(&counter_ix), Some(&swap_ix)) = (
+            names.get("GetGamepadIndexChangeCounter"),
+            names.get("BSwapGamepadIndex"),
+        ) else {
+            return;
+        };
+        let moved = unsafe {
+            let counter: unsafe extern "C" fn(*mut c_void) -> u32 =
+                std::mem::transmute(vfn(*object, counter_ix));
+            let swap: unsafe extern "C" fn(*mut c_void, u32, i32, i32) -> u8 =
+                std::mem::transmute(vfn(*object, swap_ix));
+            swap(*object, counter(*object), a as i32, b as i32) != 0
+        };
+        log(&format!("rpt: BSwapGamepadIndex({a}, {b}) = {moved}"));
+        if moved {
+            self.call_void("OnRemotePlayUIMovedController");
+            let (pa, pb) = (self.pads.remove(&a), self.pads.remove(&b));
+            for (slot, owner) in [(b, pa), (a, pb)] {
+                if let Some((steam, guest)) = owner {
+                    self.pads.insert(slot, (steam, guest));
+                }
+                let (steam, guest) = owner.unwrap_or((0, 0));
+                emit(HostEvent::Pad { slot, steam, guest });
+            }
+        } else {
+            emit(HostEvent::Error(
+                tr(
+                    "Steam did not move the controller",
+                    "Steam nie przeniósł kontrolera",
+                )
+                .into(),
+            ));
+        }
     }
 
     /// Steam's answer to a friend invite: tell the window it went out, or why not and drop the
@@ -1342,6 +1438,7 @@ impl Host {
                     }
                     Ok(HostCommand::Invite(steam)) => self.invite_friend(steam),
                     Ok(HostCommand::ShowInviteUi) => self.show_overlay(),
+                    Ok(HostCommand::SwapPads(a, b)) => self.swap_pads(a, b),
                     Ok(HostCommand::SetInput(kind, on)) => {
                         match kind {
                             InputKind::Keyboard => self.want.keyboard = on,
@@ -1861,6 +1958,31 @@ mod tests {
 
     /// Head of a real 1100042 (stream active) payload for a friend invited by account: steam id,
     /// guest 0, group 0x11; the steam id here is made up.
+    /// Callback 1100030 as Steam sent it in a live session (client 1794536281): the host's
+    /// account, guest 0, group 0x12, its controller in slot 1.
+    fn real_controller_index() -> Vec<u8> {
+        let hex = "304a6541010010010000000012000000000000000000000000000000\
+                   000000000000000001000000";
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_controller_slot_is_read_from_steams_callback() {
+        let payload = real_controller_index();
+        assert_eq!(payload.len(), 40);
+        assert_eq!(parse_pad(&payload, 0x12), Some((1, 76561199057422896, 0)));
+        // Another session's group, no live group, and a cut payload are not ours.
+        assert_eq!(parse_pad(&payload, 0x11), None);
+        assert_eq!(parse_pad(&payload, 0), None);
+        assert_eq!(parse_pad(&payload[..36], 0x12), None);
+        let mut far = payload.clone();
+        far[36] = 40;
+        assert_eq!(parse_pad(&far, 0x12), None);
+    }
+
     fn stream_active_from_invited_friend(steam: u64) -> Vec<u8> {
         let mut payload = player(steam, 0, 0x11);
         payload.resize(44, 0);

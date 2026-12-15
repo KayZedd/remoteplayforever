@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Pads row in the session dock: shows who holds gamepad slots 1-4 and swaps two slots on two clicks, the way dragging a controller works in Steam's Remote Play Together window. Shown while guests may use controllers.
 - New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Experimental: share only a non-Steam game's window instead of the whole desktop (Settings switch, or `--window-stream` for one run). Steam then has to capture the game through the overlay loaded into it; off by default until confirmed. The "?" next to the switch explains how it works and where it stops (guests see the game as Spacewar, the game must draw through DirectX, OpenGL or Vulkan).
 - Invite Steam friends straight from the window during a session. The list comes from the Steam client (`ISteamFriends`), sorted by who is in game (with the game's name when it is installed here), online, away or offline; names cached in `localconfig.vdf` stand in until the session starts.

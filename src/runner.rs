@@ -143,8 +143,8 @@ impl ActiveLaunch {
     }
 
     /// A launch that starts nothing and plays back `script`, each event after its delay
-    /// (`--demo`). `AddLink` answers with `make_link(n)`, `Invite` with `Invited`; `Stop` ends it
-    /// with `Stopped`.
+    /// (`--demo`). `AddLink` answers with `make_link(n)`, `Invite` with `Invited`, `SwapPads` with
+    /// the two slots' `Pad` events swapped; `Stop` ends it with `Stopped`.
     pub fn scripted(
         plan: LaunchPlan,
         game_name: String,
@@ -155,6 +155,8 @@ impl ActiveLaunch {
         let (commands, command_rx) = mpsc::channel::<HostCommand>();
         std::thread::spawn(move || {
             let mut links = 0;
+            // Who holds each pad slot, from the script's `Pad` events.
+            let pads = std::cell::RefCell::new(std::collections::HashMap::new());
             // Handles commands until `deadline`; false once the launch should stop.
             let mut serve = |deadline: Option<Instant>| loop {
                 let cmd = match deadline {
@@ -179,6 +181,17 @@ impl ActiveLaunch {
                     HostCommand::Invite(steam) => {
                         let _ = event_tx.send(HostEvent::Invited(steam));
                     }
+                    HostCommand::SwapPads(a, b) => {
+                        let mut pads = pads.borrow_mut();
+                        let (pa, pb) = (pads.remove(&a), pads.remove(&b));
+                        for (slot, owner) in [(b, pa), (a, pb)] {
+                            if let Some((steam, guest)) = owner {
+                                pads.insert(slot, (steam, guest));
+                            }
+                            let (steam, guest) = owner.unwrap_or((0, 0));
+                            let _ = event_tx.send(HostEvent::Pad { slot, steam, guest });
+                        }
+                    }
                     HostCommand::ShowInviteUi
                     | HostCommand::SetMotion(_)
                     | HostCommand::SetInput(..) => {}
@@ -189,6 +202,9 @@ impl ActiveLaunch {
                 running = serve(Some(Instant::now() + delay));
                 if !running {
                     break;
+                }
+                if let HostEvent::Pad { slot, steam, guest } = event {
+                    pads.borrow_mut().insert(slot, (steam, guest));
                 }
                 let _ = event_tx.send(event);
             }
@@ -585,6 +601,32 @@ mod tests {
     /// Events until the launch is over, waiting for each one.
     fn drain(launch: &ActiveLaunch) -> Vec<HostEvent> {
         std::iter::from_fn(|| launch.wait_event()).collect()
+    }
+
+    #[test]
+    fn scripted_launch_swaps_the_pads_it_announced() {
+        let pad = |slot, guest| HostEvent::Pad {
+            slot,
+            steam: 0,
+            guest,
+        };
+        let launch = ActiveLaunch::scripted(
+            LaunchPlan::External,
+            "Game".into(),
+            vec![(Duration::ZERO, pad(0, 1)), (Duration::ZERO, pad(1, 2))],
+            link,
+        );
+        assert_eq!(launch.wait_event(), Some(pad(0, 1)));
+        assert_eq!(launch.wait_event(), Some(pad(1, 2)));
+        launch.send(HostCommand::SwapPads(0, 1));
+        assert_eq!(launch.wait_event(), Some(pad(1, 1)));
+        assert_eq!(launch.wait_event(), Some(pad(0, 2)));
+        // A free slot takes the controller and the slot it left is reported empty.
+        launch.send(HostCommand::SwapPads(0, 3));
+        assert_eq!(launch.wait_event(), Some(pad(3, 2)));
+        assert_eq!(launch.wait_event(), Some(pad(0, 0)));
+        launch.send(HostCommand::Stop);
+        assert!(matches!(drain(&launch)[..], [HostEvent::Stopped]));
     }
 
     #[test]
