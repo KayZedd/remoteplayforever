@@ -14,8 +14,46 @@ use crate::runner::log;
 use std::path::Path;
 use std::process::Command;
 
+/// Chromium switches that let the overlay draw in a Chromium-based program (Electron and the
+/// like). Chromium renders in a separate GPU process and presents through DirectComposition, so
+/// the overlay in the window's process never sees a frame: Shift+Tab does nothing and Steam
+/// never starts `gameoverlayui64.exe` for it. With the GPU in the window's process and plain
+/// swap chains, Steam starts the overlay for the window's process (checked on Grimoire, an
+/// Electron app). Steamworks bindings for Electron ask for the same two switches.
+const CHROMIUM_OVERLAY_SWITCHES: [&str; 2] = ["--in-process-gpu", "--disable-direct-composition"];
+
+/// Is `target` a Chromium-based program? Electron ships `LICENSE.electron.txt` next to the exe;
+/// Chromium-based programs ship `chrome_100_percent.pak`.
+fn is_chromium_app(target: &Path) -> bool {
+    target.parent().is_some_and(|dir| {
+        ["LICENSE.electron.txt", "chrome_100_percent.pak"]
+            .iter()
+            .any(|marker| dir.join(marker).is_file())
+    })
+}
+
+/// `args` plus the overlay switches a Chromium-based `target` needs, unless already given.
+fn with_overlay_switches(target: &Path, args: &[String]) -> Vec<String> {
+    let mut all = args.to_vec();
+    if is_chromium_app(target) {
+        for switch in CHROMIUM_OVERLAY_SWITCHES {
+            if !all.iter().any(|a| a == switch) {
+                all.push(switch.into());
+            }
+        }
+    }
+    all
+}
+
 fn game_command(target: &Path, args: &[String]) -> Command {
     let mut command = crate::runner::command_for(target);
+    let args = with_overlay_switches(target, args);
+    if is_chromium_app(target) {
+        log(&format!(
+            "overlay: Chromium-based program, starting it with {}",
+            CHROMIUM_OVERLAY_SWITCHES.join(" ")
+        ));
+    }
     command.args(args);
     // SDL filters Steam's emulated controllers unless the game opts in. Steam
     // normally supplies this when it launches a game; loading the overlay here
@@ -91,6 +129,32 @@ fn load_overlay() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chromium_programs_get_the_switches_the_overlay_needs() {
+        let dir = std::env::temp_dir().join(format!("rpf-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("Grimoire.exe");
+        let plain = with_overlay_switches(&exe, &["--level".into(), "2".into()]);
+        assert_eq!(plain, ["--level", "2"], "not Chromium: arguments untouched");
+
+        std::fs::write(dir.join("LICENSE.electron.txt"), "").unwrap();
+        assert_eq!(
+            with_overlay_switches(&exe, &["--level".into(), "2".into()]),
+            [
+                "--level",
+                "2",
+                "--in-process-gpu",
+                "--disable-direct-composition"
+            ]
+        );
+        // A switch the user already passed is not doubled.
+        assert_eq!(
+            with_overlay_switches(&exe, &["--in-process-gpu".into()]),
+            ["--in-process-gpu", "--disable-direct-composition"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn launched_child_can_read_the_sdl_steam_virtual_gamepad_opt_in() {

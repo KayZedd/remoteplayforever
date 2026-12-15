@@ -57,6 +57,8 @@ Every name `rpt.rs` looks up exists in this build. Existing is not the same as c
 
 The session host reads Steam's `logs\streaming_log.txt` from where it ended at session start and looks for an `Adding window ... for process <pid> and gameID <appid>` line whose PID is below the overlay launcher (`rpt::captured_window_process`). Such a line means Steam captures that window for guests. With none after `window_bind_timeout_secs` from `config.json` (45 by default, 0 never), the host turns the desktop flag on so guests are not left looking at the placeholder. Steam starts a new log when it restarts; a file shorter than at session start is read from the beginning.
 
+Chromium-based programs (Electron apps) render in a separate GPU process and present through DirectComposition. The overlay then never gets a frame in the window's process, and Steam never starts `gameoverlayui64.exe` for it. Checked on Grimoire (Electron): without switches there was no overlay; with `--in-process-gpu --disable-direct-composition`, Steam logged `GameOverlay: started 'gameoverlayui64.exe' ... for game process <main pid>`. The overlay launcher adds both switches when `LICENSE.electron.txt` or `chrome_100_percent.pak` sits next to the exe (`overlay::with_overlay_switches`).
+
 ## Inviting a friend
 
 The Steam UI invites a friend with `SteamClient.RemotePlay.CreateInviteAndSession(group, steamid64, false)`: the account alone, guest id 0. A guest id belongs to a link slot (steam id 0). With both set, Steam answered `k_ERemoteClientLaunchTimeout` at once and nothing reached the friend, while `BCreateRemotePlayInviteAndSession` still returned true.
