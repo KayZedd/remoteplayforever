@@ -79,7 +79,7 @@ Under **Settings > Streaming**, set the host bitrate per guest. The default **0*
 
 **Steam Deck / Linux / macOS host?** No. The host must be Windows x64. Guests can use any platform.
 
-**Something broke after a Steam update.** [Open an issue](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) with `%LOCALAPPDATA%\RemotePlayForever\launch.log` attached.
+**Something broke after a Steam update.** [Open an issue](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) and paste the text from **Settings > Data > Copy diagnostic report**: app, Windows and Steam client versions, the Remote Play methods the last session found and the end of `%LOCALAPPDATA%\RemotePlayForever\launch.log`, with your profile folder, SteamIDs and invite links masked.
 
 ## How it works
 

@@ -320,6 +320,34 @@ impl Shell {
                                     })),
                             )
                             .child(
+                                Button::new("copy-report")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .label(tr("Copy diagnostic report", "Kopiuj raport diagnostyczny"))
+                                    .tooltip(tr(
+                                        "Versions, Steam state, settings and the end of the log, for a GitHub issue. Your profile folder, SteamIDs and invite links are masked.",
+                                        "Wersje, stan Steam, ustawienia i koniec logu, do zgłoszenia na GitHubie. Folder profilu, SteamID i linki zaproszeń są zamaskowane.",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let report = crate::diagnostics::collect(
+                                            &this.config,
+                                            this.steam_path.as_deref(),
+                                            this.steam_apps.len(),
+                                        );
+                                        cx.write_to_clipboard(ClipboardItem::new_string(report));
+                                        this.notice = Some((
+                                            tr(
+                                                "Diagnostic report copied. Paste it into a GitHub issue.",
+                                                "Raport diagnostyczny skopiowany. Wklej go do zgłoszenia na GitHubie.",
+                                            )
+                                            .into(),
+                                            false,
+                                        ));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 Button::new("open-log")
                                     .outline()
                                     .small()

@@ -77,7 +77,7 @@ Język (przy pierwszym starcie zgodny z Windows), domyślne uprawnienia gości, 
 
 **Host na Steam Decku / Linuksie / macOS?** Nie. Host musi być na Windows x64. Goście mogą być na dowolnej platformie.
 
-**Coś się zepsuło po aktualizacji Steama.** [Zgłoś problem](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) i dołącz `%LOCALAPPDATA%\RemotePlayForever\launch.log`.
+**Coś się zepsuło po aktualizacji Steama.** [Zgłoś problem](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) i wklej tekst z **Ustawienia > Dane > Kopiuj raport diagnostyczny**: wersje aplikacji, Windows i klienta Steam, metody Remote Play znalezione w ostatniej sesji i koniec `%LOCALAPPDATA%\RemotePlayForever\launch.log`, z zamaskowanym folderem profilu, SteamID i linkami zaproszeń.
 
 ## Jak to działa
 

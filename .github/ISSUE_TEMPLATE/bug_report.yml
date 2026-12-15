@@ -38,10 +38,11 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: launch.log
+      label: Diagnostic report
       description: |
-        Paste the end of `%LOCALAPPDATA%\RemotePlayForever\launch.log` (Settings tab -> Open log folder).
-        Remove anything you consider private first.
+        Settings -> Data -> **Copy diagnostic report**, then paste here. It holds the versions and the end of
+        `%LOCALAPPDATA%\RemotePlayForever\launch.log`, with your profile folder, SteamIDs and invite links masked.
+        Older versions: paste the end of launch.log (Settings -> Open log folder). Remove anything you consider private first.
       render: text
     validations:
       required: true

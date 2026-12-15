@@ -2,6 +2,7 @@
 
 mod compat;
 mod config;
+mod diagnostics;
 mod exe_icon;
 mod gui;
 mod i18n;
