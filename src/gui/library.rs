@@ -209,16 +209,13 @@ pub fn tile_hue(name: &str) -> f32 {
 /// A tinted square with the game's initials, `size` pixels wide.
 fn game_tile(name: &str, size: f32, cx: &App) -> Div {
     let theme = cx.theme();
-    initials_tile(name, size, theme.mode.is_dark(), theme.radius)
+    initials_tile(name, size, theme.radius)
 }
 
-fn initials_tile(name: &str, size: f32, dark: bool, radius: Pixels) -> Div {
+fn initials_tile(name: &str, size: f32, radius: Pixels) -> Div {
     let hue = tile_hue(name);
-    let (bg, fg) = if dark {
-        (hsla(hue, 0.45, 0.24, 1.), hsla(hue, 0.7, 0.82, 1.))
-    } else {
-        (hsla(hue, 0.7, 0.9, 1.), hsla(hue, 0.6, 0.3, 1.))
-    };
+    let bg = hsla(hue, 0.065, 0.21, 1.);
+    let fg = hsla(hue, 0.11, 0.92, 1.);
     div()
         .flex()
         .flex_none()
@@ -240,12 +237,12 @@ fn entry_tile(entry: &Entry, size: f32, cx: &App) -> Div {
         return game_tile(&entry.name, size, cx);
     };
     let theme = cx.theme();
-    let (name, dark, radius) = (entry.name.clone(), theme.mode.is_dark(), theme.radius);
+    let (name, radius) = (entry.name.clone(), theme.radius);
     div().flex_none().size(px(size)).child(
         img(icon)
             .size_full()
             .object_fit(ObjectFit::Contain)
-            .with_fallback(move || initials_tile(&name, size, dark, radius).into_any_element()),
+            .with_fallback(move || initials_tile(&name, size, radius).into_any_element()),
     )
 }
 
@@ -265,87 +262,82 @@ fn sort_label(sort: LibrarySort) -> &'static str {
 }
 
 /// Width of a grid card's cover; covers are 2:3 portrait like Steam's library art.
-const CARD_WIDTH: f32 = 128.;
+fn cover_width(viewport: f32) -> f32 {
+    // Sidebar, inspector and content padding. Each tile has a 3px frame and 12px gutter.
+    let available = (viewport - 196. - 340. - 40.).max(300.);
+    let columns = ((available + 12.) / 138.).floor();
+    ((available + 12.) / columns - 18.).floor().min(160.)
+}
 
 const VIEWS: [(LibraryView, IconName, &str); 2] = [
     (LibraryView::Grid, IconName::LayoutGrid, "Grid"),
     (LibraryView::List, IconName::List, "List"),
 ];
 
-/// Generated portrait art for a game without a cached cover: a gradient in the game's hue,
-/// its initials and its name.
-fn generated_cover(name: &str, icon: Option<PathBuf>, width: f32, dark: bool) -> Div {
-    let hue = tile_hue(name);
-    let (top, bottom, fg) = if dark {
-        (
-            hsla(hue, 0.5, 0.3, 1.),
-            hsla(hue, 0.55, 0.12, 1.),
-            hsla(hue, 0.7, 0.88, 1.),
-        )
+#[derive(Debug, PartialEq, Eq)]
+enum Capture {
+    Game,
+    Desktop,
+    WindowWithFallback(u32),
+}
+
+fn capture(plan: LaunchPlan, window_stream: bool, timeout: u32) -> Capture {
+    if plan.desktop_stream(window_stream) {
+        Capture::Desktop
+    } else if plan == LaunchPlan::External && timeout > 0 {
+        Capture::WindowWithFallback(timeout)
     } else {
-        (
-            hsla(hue, 0.65, 0.62, 1.),
-            hsla(hue, 0.6, 0.36, 1.),
-            hsla(0., 0., 1., 1.),
-        )
-    };
+        Capture::Game
+    }
+}
+
+fn generated_cover(name: &str, icon: Option<PathBuf>, width: f32) -> Div {
     v_flex()
         .size_full()
-        .justify_between()
-        .p(px(width / 12.))
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(top, 0.),
-            linear_color_stop(bottom, 1.),
-        ))
-        .text_color(fg)
-        .child(match icon {
-            Some(icon) => {
-                let initials_text = initials(name);
-                let size = width / 2.4;
-                img(icon)
-                    .size(px(size))
-                    .object_fit(ObjectFit::Contain)
-                    .with_fallback(move || {
-                        div()
-                            .font_semibold()
-                            .text_size(px(size / 1.3))
-                            .child(initials_text.clone())
-                            .into_any_element()
-                    })
-                    .into_any_element()
-            }
-            None => div()
-                .font_semibold()
-                .text_size(px(width / 3.2))
-                .line_height(px(width / 2.8))
-                .child(initials(name))
-                .into_any_element(),
+        .relative()
+        .justify_end()
+        .p(px(width * 0.09))
+        .child(
+            img(super::icons::sleeve_path(name))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(px(9.)),
+        )
+        .when_some(icon, |s, path| {
+            s.child(
+                img(path)
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .size(px(width * 0.2))
+                    .object_fit(ObjectFit::Contain),
+            )
         })
         .child(
             div()
-                .font_medium()
-                .text_size(px((width / 10.).max(10.)))
-                .line_clamp(3)
-                .child(name.to_string()),
+                .relative()
+                .font_bold()
+                .text_color(rgb(0xfafafa))
+                .text_size(px(width * 0.17))
+                .line_height(px(width * 0.2))
+                .child(initials(name)),
         )
 }
 
 /// A game's 2:3 cover, `width` pixels wide: Steam's cached art, or a generated one.
 fn cover(entry: &Entry, width: f32, cx: &App) -> Div {
     let theme = cx.theme();
-    let dark = theme.mode.is_dark();
     let name = entry.name.clone();
     let icon = entry.icon.clone();
     let art = match &entry.cover {
         Some(path) => img(path.clone())
+            .rounded(px(9.))
             .size_full()
             .object_fit(ObjectFit::Cover)
-            .with_fallback(move || {
-                generated_cover(&name, icon.clone(), width, dark).into_any_element()
-            })
+            .with_fallback(move || generated_cover(&name, icon.clone(), width).into_any_element())
             .into_any_element(),
-        None => generated_cover(&name, icon, width, dark).into_any_element(),
+        None => generated_cover(&name, icon, width).into_any_element(),
     };
     div()
         .flex_none()
@@ -364,11 +356,11 @@ fn avatar(friend: &Friend, cx: &App) -> Div {
     let art = match &friend.avatar {
         Some(path) => {
             let name = friend.name.clone();
-            let dark = theme.mode.is_dark();
+            let radius = theme.radius;
             img(path.clone())
                 .size_full()
                 .object_fit(ObjectFit::Cover)
-                .with_fallback(move || initials_badge(&name, dark).into_any_element())
+                .with_fallback(move || initials_tile(&name, 28., radius).into_any_element())
                 .into_any_element()
         }
         None => return tile,
@@ -379,25 +371,6 @@ fn avatar(friend: &Friend, cx: &App) -> Div {
         .overflow_hidden()
         .rounded(theme.radius)
         .child(art)
-}
-
-fn initials_badge(name: &str, dark: bool) -> Div {
-    let hue = tile_hue(name);
-    let (bg, fg) = if dark {
-        (hsla(hue, 0.45, 0.24, 1.), hsla(hue, 0.7, 0.82, 1.))
-    } else {
-        (hsla(hue, 0.7, 0.9, 1.), hsla(hue, 0.6, 0.3, 1.))
-    };
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(bg)
-        .text_color(fg)
-        .text_xs()
-        .font_semibold()
-        .child(initials(name))
 }
 
 /// A label on the left and its value on the right, for the details list.
@@ -421,9 +394,9 @@ pub fn count(entries: &[Entry], filter: Filter) -> usize {
 
 pub fn controller_mode_name(mode: GuestControllerMode) -> &'static str {
     match mode {
-        GuestControllerMode::Auto => tr("Automatic", "Automatycznie"),
-        GuestControllerMode::Enabled => tr("On", "Włączony"),
-        GuestControllerMode::Disabled => tr("Off", "Wyłączony"),
+        GuestControllerMode::Auto => "Auto",
+        GuestControllerMode::Enabled => tr("On", "Wł."),
+        GuestControllerMode::Disabled => tr("Off", "Wył."),
     }
 }
 
@@ -443,11 +416,11 @@ impl Shell {
             .size_full()
             .min_h_0()
             .items_start()
-            .child(self.render_game_list(cx))
+            .child(self.render_game_list(window, cx))
             .child(self.render_launch_panel(window, cx))
     }
 
-    fn render_game_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_game_list(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = &self.entries;
         let query = self.search_input.read(cx).value();
         let shown = visible(entries, self.filter, &query);
@@ -456,28 +429,19 @@ impl Shell {
         let filter = self.filter;
         let view = self.config.library_view;
 
-        let filters = ButtonGroup::new("library-filter")
-            .outline()
-            .small()
-            .children(Filter::ALL.iter().map(|f| {
-                Button::new(("filter", *f as usize))
-                    .label(format!("{}  {}", f.label(), count(entries, *f)))
-                    .selected(*f == filter)
-            }))
-            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
-                if let Some(ix) = picked.first() {
-                    this.filter = Filter::ALL[*ix];
-                    cx.notify();
-                }
-            }));
-
         let views = ButtonGroup::new("library-view")
             .outline()
-            .small()
             .children(VIEWS.iter().map(|(v, icon, tip)| {
                 Button::new(("view", *v as usize))
                     .icon(*icon)
-                    .tooltip(*tip)
+                    .tooltip(tr(
+                        tip,
+                        if *v == LibraryView::Grid {
+                            "Siatka"
+                        } else {
+                            "Lista"
+                        },
+                    ))
                     .selected(*v == view)
             }))
             .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
@@ -489,22 +453,36 @@ impl Shell {
             }));
 
         let sort = self.config.library_sort;
-        let sorts = ButtonGroup::new("library-sort")
-            .outline()
-            .small()
-            .children(SORTS.iter().map(|s| {
-                Button::new(("sort", *s as usize))
-                    .label(sort_label(*s))
-                    .selected(*s == sort)
-            }))
-            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
-                if let Some(ix) = picked.first() {
-                    this.config.library_sort = SORTS[*ix];
-                    this.save_config();
-                    this.refresh_entries();
-                    cx.notify();
-                }
-            }));
+        let sorts = h_flex().gap_3().children(SORTS.map(|order| {
+            let selected = order == sort;
+            let ink = cx.theme().foreground;
+            v_flex()
+                .child(
+                    Button::new(("sort", order as usize))
+                        .ghost()
+                        .small()
+                        .label(sort_label(order))
+                        .text_color(if selected {
+                            ink
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.config.library_sort != order {
+                                this.config.library_sort = order;
+                                this.save_config();
+                                this.refresh_entries();
+                                this.library_scroll.set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(div().mt_1().h(px(2.)).rounded_full().bg(ink).with_spring(
+                    ("sort-line", order as usize),
+                    super::glide(if selected { 1. } else { 0. }),
+                    |line, t| line.opacity(t).mx(px((1. - t) * 9.)),
+                ))
+        }));
 
         let empty_text = if !query.trim().is_empty() {
             tr(
@@ -533,6 +511,7 @@ impl Shell {
             )
         };
 
+        let card_width = cover_width(window.viewport_size().width.into());
         let items: Vec<AnyElement> = shown
             .iter()
             .enumerate()
@@ -542,10 +521,17 @@ impl Shell {
                     .is_some_and(|p| same_path(p, &entry.path));
                 match view {
                     LibraryView::Grid => self
-                        .render_card(ix, entry, is_selected, cx)
+                        .render_card(ix, entry, is_selected, card_width, cx)
                         .into_any_element(),
                     LibraryView::List => self
-                        .render_row(ix, entry, is_selected, session_active, cx)
+                        .render_row(
+                            ix,
+                            entry,
+                            is_selected,
+                            session_active,
+                            window.viewport_size().width >= px(1050.),
+                            cx,
+                        )
                         .into_any_element(),
                 }
             })
@@ -582,15 +568,22 @@ impl Shell {
                     .flex()
                     .flex_wrap()
                     .content_start()
-                    .gap_x_3()
+                    .gap_x(px(12.))
                     .gap_y_4()
-                    .px_6()
+                    .px(px(20.))
                     .pt_1()
                     .children(items),
-                LibraryView::List => body.flex().flex_col().gap_px().children(items),
+                LibraryView::List => body.flex().flex_col().gap_1().children(items),
             }
         };
 
+        let title = if filter == Filter::All {
+            tr("Library", "Biblioteka")
+        } else {
+            filter.label()
+        };
+        let collection =
+            (filter as usize * VIEWS.len() + view as usize) * SORTS.len() + sort as usize;
         v_flex()
             .flex_1()
             .min_w_0()
@@ -598,9 +591,18 @@ impl Shell {
             .child(
                 v_flex()
                     .gap_3()
-                    .px_6()
+                    .px(px(20.))
                     .pt_5()
-                    .pb_3()
+                    .pb_4()
+                    .child(
+                        h_flex().justify_between().gap_3()
+                            .child(
+                                h_flex().gap_3()
+                                    .child(super::heading(title))
+                                    .child(mono(shown.len().to_string(), cx).text_color(cx.theme().muted_foreground)),
+                            )
+                            .child(views),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
@@ -639,15 +641,13 @@ impl Shell {
                                     })),
                             ),
                     )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(filters)
-                            .child(h_flex().gap_2().child(sorts).child(views)),
-                    ),
+                    .child(sorts),
             )
-            .child(body)
+            .child(body.relative().with_animation(
+                ("collection", collection),
+                Animation::new(std::time::Duration::from_millis(210)).with_easing(ease_out_quint()),
+                |body, t| body.top(px(6. * (1. - t))).opacity(t),
+            ))
     }
 
     /// A cover card in the grid. Click selects, double click launches.
@@ -656,6 +656,7 @@ impl Shell {
         ix: usize,
         entry: &Entry,
         is_selected: bool,
+        card_width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -664,29 +665,24 @@ impl Shell {
         } else {
             theme.transparent
         };
-        let hover_ring = if is_selected {
-            theme.ring
-        } else {
-            theme.border
-        };
+        let hovered = self.hovered_card == Some(ix);
         let path = entry.path.clone();
         let args = entry.args.join(" ");
 
         v_flex()
             .id(("game-card", ix))
             .flex_none()
-            .w(px(CARD_WIDTH + 6.))
+            .w(px(card_width + 6.))
             .gap_1()
             .cursor_pointer()
             .child(
                 div()
                     .p(px(1.))
-                    .rounded(theme.radius * 2.)
+                    .rounded(px(12.))
                     .border_2()
                     .border_color(ring)
-                    .hover(move |s| s.border_color(hover_ring))
                     .relative()
-                    .child(cover(entry, CARD_WIDTH, cx))
+                    .child(cover(entry, card_width, cx))
                     .when(entry.favorite, |this| {
                         this.child(
                             div()
@@ -702,16 +698,32 @@ impl Shell {
                                         .text_color(theme.warning),
                                 ),
                         )
-                    }),
+                    })
+                    .with_spring(
+                        ("lift", ix),
+                        super::glide(if hovered { 1. } else { 0. }),
+                        move |d, t| {
+                            d.bottom(px(t * 3.))
+                                .when(!is_selected, |d| d.border_color(hsla(0., 0., 1., t * 0.36)))
+                        },
+                    ),
             )
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over || this.hovered_card == Some(ix) {
+                    this.hovered_card = over.then_some(ix);
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .px_1()
-                    .text_xs()
+                    .text_sm()
                     .font_medium()
                     .truncate()
-                    .when(is_selected, |d| d.text_color(theme.foreground))
-                    .when(!is_selected, |d| d.text_color(theme.muted_foreground))
+                    .when(is_selected, |d| d.font_semibold().text_color(theme.primary))
+                    .when(!is_selected, |d| {
+                        d.text_color(theme.foreground.opacity(0.82))
+                    })
                     .child(entry.name.clone()),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -728,6 +740,7 @@ impl Shell {
         entry: &Entry,
         is_selected: bool,
         session_active: bool,
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -756,7 +769,8 @@ impl Shell {
             .py_2()
             .rounded(theme.radius)
             .border_1()
-            .border_color(theme.transparent)
+            .bg(theme.secondary)
+            .border_color(theme.border)
             .cursor_pointer()
             .hover(|s| s.bg(theme.list_hover))
             .when(is_selected, |s| {
@@ -788,7 +802,7 @@ impl Shell {
                                         .text_color(theme.warning),
                                 )
                             })
-                            .child(tag),
+                            .when(wide, |r| r.child(tag)),
                     )
                     .child(
                         div()
@@ -798,7 +812,7 @@ impl Shell {
                             .child(mono(detail, cx)),
                     ),
             )
-            .when_some(entry.last_played.clone(), |this, when| {
+            .when_some(entry.last_played.as_ref().filter(|_| wide), |this, when| {
                 this.child(
                     div()
                         .flex_none()
@@ -860,25 +874,27 @@ impl Shell {
         let theme = cx.theme().clone();
 
         let (plan_color, plan_icon, plan_text): (Hsla, IconName, String) = if has_selected {
-            match self.plan_for(&path) {
-                LaunchPlan::SteamApp { appid } => (
-                    theme.success,
-                    IconName::CircleCheck,
-                    format!(
-                        "{} (AppID {appid}). {}",
-                        tr("Steam game", "Gra ze Steam"),
-                        tr(
-                            "Steam starts it, guests see the game window.",
-                            "Wystartuje przez Steam, goście zobaczą okno gry."
-                        ),
-                    ),
+            match capture(
+                self.plan_for(&path),
+                crate::runner::window_stream_wanted(self.config.window_stream),
+                self.config.window_bind_timeout_secs,
+            ) {
+                Capture::Game => (
+                    theme.muted_foreground,
+                    IconName::Monitor,
+                    tr("Guests see the game window.", "Goście widzą okno gry.").into(),
                 ),
-                LaunchPlan::External => (
-                    theme.info,
-                    IconName::Info,
+                Capture::WindowWithFallback(secs) => (
+                    theme.warning, IconName::Monitor,
+                    tr(&format!("If Steam misses the game window, guests see your desktop after {secs} s."),
+                       &format!("Jeśli Steam nie wykryje okna gry, po {secs} s goście zobaczą cały pulpit.")).to_string(),
+                ),
+                Capture::Desktop => (
+                    theme.warning,
+                    IconName::Monitor,
                     tr(
-                        "Non-Steam game. Runs with the Steam overlay (Shift+Tab, guest controllers); guests see your whole desktop.",
-                        "Gra spoza Steam. Wystartuje z nakładką Steam (Shift+Tab, pady gości), goście zobaczą cały pulpit.",
+                        "Guests see your entire desktop. Close private windows before starting.",
+                        "Goście widzą cały pulpit. Zamknij prywatne okna przed startem.",
                     )
                     .to_string(),
                 ),
@@ -901,20 +917,34 @@ impl Shell {
             )
         };
         let plan = h_flex()
+            .p_3()
+            .rounded(theme.radius)
+            .bg(plan_color.opacity(0.09))
             .gap_2()
             .items_start()
             .text_xs()
-            .text_color(plan_color)
-            .child(Icon::new(plan_icon).xsmall().mt(px(2.)))
+            .text_color(theme.foreground)
+            .child(
+                Icon::new(plan_icon)
+                    .text_color(plan_color)
+                    .xsmall()
+                    .mt(px(2.)),
+            )
             .child(div().flex_1().min_w_0().child(plan_text));
 
         let mode = self.config.controller_mode(&path);
         let auto_caption = match mode {
             GuestControllerMode::Auto if has_selected => {
                 Some(if self.config.resolve_controller_allowed(&path) {
-                    tr("This game: on", "Ta gra: włączony")
+                    tr(
+                        "Controller enabled for this game",
+                        "Kontroler włączony dla tej gry",
+                    )
                 } else {
-                    tr("This game: off", "Ta gra: wyłączony")
+                    tr(
+                        "Controller disabled for this game",
+                        "Kontroler wyłączony dla tej gry",
+                    )
                 })
             }
             GuestControllerMode::Auto => Some(tr("Detected per game", "Wykrywany dla gry")),
@@ -951,9 +981,16 @@ impl Shell {
                 0 => tr("Default (Steam)", "Domyślnie (Steam)").to_string(),
                 mbps => format!("{} ({mbps})", tr("Default", "Domyślnie")),
             };
-            field(tr("Guests in this game", "Goście w tej grze"), &theme)
-                .gap_2()
+            v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .child(tr("Guest controls", "Sterowanie gości")),
+                )
                 .child(game_row(
+                    IconName::Keyboard,
                     tr("Keyboard", "Klawiatura"),
                     self.game_segments(
                         "game-keyboard",
@@ -966,6 +1003,7 @@ impl Shell {
                     &theme,
                 ))
                 .child(game_row(
+                    IconName::Mouse,
                     tr("Mouse", "Mysz"),
                     self.game_segments(
                         "game-mouse",
@@ -978,6 +1016,7 @@ impl Shell {
                     &theme,
                 ))
                 .child(game_row(
+                    IconName::Gamepad2,
                     tr("Controller", "Kontroler"),
                     self.game_segments(
                         "game-controller",
@@ -990,11 +1029,12 @@ impl Shell {
                     &theme,
                 ))
                 .when_some(auto_caption, |this, caption| {
-                    this.child(muted_text(caption, cx).text_xs())
+                    this.child(muted_text(caption, cx).text_xs().self_end())
                 })
                 .child(game_row(
+                    IconName::Radio,
                     tr("Bitrate", "Bitrate"),
-                    div().w(px(170.)).child(
+                    div().w(px(156.)).child(
                         NumberInput::new(&self.game_bitrate_input)
                             .small()
                             .placeholder(default_bitrate)
@@ -1084,14 +1124,12 @@ impl Shell {
             .gap_2()
             .child(
                 Button::new("launch")
-                    .success()
+                    .primary()
                     .large()
+                    .h(px(42.))
                     .w_full()
                     .icon(IconName::Play)
-                    .label(tr(
-                        "Play with Remote Play Together",
-                        "Graj z Remote Play Together",
-                    ))
+                    .label(tr("Start shared session", "Rozpocznij wspólną sesję"))
                     .disabled(!has_selected || session_active)
                     .on_click(cx.listener(|this, _, _, cx| this.launch_from_inputs(cx))),
             )
@@ -1138,6 +1176,7 @@ impl Shell {
             .id("launch-panel")
             .flex_none()
             .w(px(340.))
+            .bg(theme.sidebar)
             .h_full()
             .overflow_y_scroll()
             .border_l_1()
@@ -1175,13 +1214,13 @@ impl Shell {
                     .child(
                         Button::new("favorite")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(if entry.favorite {
                                 IconName::StarFill
                             } else {
                                 IconName::Star
                             })
-                            .label(if entry.favorite {
+                            .tooltip(if entry.favorite {
                                 tr("Unpin", "Odepnij")
                             } else {
                                 tr("Pin to top", "Przypnij")
@@ -1193,9 +1232,9 @@ impl Shell {
                     .child(
                         Button::new("pick-cover")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Palette)
-                            .label(tr("Change cover", "Zmień okładkę"))
+                            .tooltip(tr("Change cover", "Zmień okładkę"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick_cover(&pick_path, cx);
                             })),
@@ -1216,6 +1255,9 @@ impl Shell {
                         )
                     });
                 let details = v_flex()
+                    .p_3()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
                     .gap_2()
                     .child(detail_row(tr("Source", "Źródło"), source_text, &theme))
                     .child(detail_row(
@@ -1243,31 +1285,73 @@ impl Shell {
                     );
 
                 panel
-                    .child(
+                    .child(super::reveal(
+                        SharedString::from(entry.path.display().to_string()),
                         h_flex()
                             .gap_4()
-                            .items_start()
-                            .child(cover(&entry, 104., cx))
+                            .items_center()
+                            .child(cover(&entry, 94., cx))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .gap_2()
                                     .child(
-                                        div().text_lg().font_semibold().child(entry.name.clone()),
+                                        div()
+                                            .text_size(px(21.))
+                                            .line_height(px(25.))
+                                            .font_bold()
+                                            .line_clamp(3)
+                                            .child(entry.name.clone()),
                                     )
-                                    .child(h_flex().child(source_tag))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(source_tag)
+                                            .when_some(play_time(entry.play_minutes), |r, time| {
+                                                r.child(muted_text(time, cx).text_xs())
+                                            }),
+                                    )
                                     .child(cover_buttons),
                             ),
-                    )
-                    .child(launch)
+                        0,
+                    ))
+                    .when(!session_active, |panel| {
+                        panel.child(super::reveal("launch-action", launch, 45))
+                    })
                     .children(invites)
                     .child(plan)
-                    .child(details)
-                    .children(self.render_history(&entry.path, session_active, cx))
-                    .child(arguments)
                     .child(controller)
-                    .child(shortcut)
+                    .children(self.render_history(&entry.path, session_active, cx))
+                    .child(
+                        Button::new("details")
+                            .ghost()
+                            .small()
+                            .icon(if self.details_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .label(tr(
+                                "Game details and arguments",
+                                "Szczegóły gry i argumenty",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.details_open = !this.details_open;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.details_open, |panel| {
+                        panel.child(super::reveal(
+                            "details-content",
+                            v_flex()
+                                .gap_3()
+                                .child(details)
+                                .child(arguments)
+                                .child(shortcut),
+                            0,
+                        ))
+                    })
             }
             None => {
                 let title = if has_selected {
@@ -1278,7 +1362,13 @@ impl Shell {
                     tr("Launch a game", "Uruchom grę").to_string()
                 };
                 panel
-                    .child(div().text_lg().font_semibold().truncate().child(title))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_color(theme.primary)
+                            .child(Icon::new(IconName::Gamepad2))
+                            .child(div().text_lg().font_semibold().truncate().child(title)),
+                    )
                     .child(plan)
                     .children(invites)
                     .child(
@@ -1528,13 +1618,18 @@ impl Shell {
         let path = path.to_path_buf();
         ButtonGroup::new(id)
             .outline()
-            .xsmall()
-            .children(
-                labels
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, label)| Button::new((id, ix)).label(label).selected(ix == selected)),
-            )
+            .small()
+            .children(labels.into_iter().enumerate().map(|(ix, label)| {
+                Button::new((id, ix))
+                    .label(label)
+                    .when(ix == 0, |b| {
+                        b.tooltip(tr(
+                            "Use the default from Settings",
+                            "Użyj wartości z ustawień",
+                        ))
+                    })
+                    .selected(ix == selected)
+            }))
             .on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
                 if let Some(ix) = picked.first() {
                     this.config.edit_game(&path, |g| apply(g, *ix));
@@ -1571,7 +1666,7 @@ impl Shell {
 
 /// "Default (x)": the choice that follows the global setting.
 fn default_label(global: &str) -> SharedString {
-    format!("{} ({global})", tr("Default", "Domyślnie")).into()
+    format!("{} · {global}", tr("Def.", "Dom.")).into()
 }
 
 /// Button index of an on/off override: default, on, off.
@@ -1605,16 +1700,21 @@ fn controller_choice(ix: usize) -> Option<GuestControllerMode> {
 
 /// A per-game setting: label on the left, its control on the right.
 fn game_row(
+    icon: IconName,
     label: &'static str,
     control: impl IntoElement,
     theme: &gpui_kit::component::Theme,
 ) -> impl IntoElement {
-    v_flex()
-        .gap_1()
+    h_flex()
+        .justify_between()
+        .gap_2()
+        .flex_wrap()
         .child(
-            div()
-                .text_xs()
+            h_flex()
+                .gap_2()
+                .text_sm()
                 .text_color(theme.muted_foreground)
+                .child(Icon::new(icon).small())
                 .child(label),
         )
         .child(control)
@@ -1684,6 +1784,30 @@ mod tests {
 
     fn names(entries: &[Entry]) -> Vec<&str> {
         entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn preview_matches_the_capture_mode_and_timeout() {
+        let steam = LaunchPlan::SteamApp { appid: 1 };
+        assert_eq!(capture(steam, false, 45), Capture::Game);
+        assert_eq!(capture(steam, true, 45), Capture::Game);
+        assert_eq!(capture(LaunchPlan::External, false, 0), Capture::Desktop);
+        assert_eq!(capture(LaunchPlan::External, true, 0), Capture::Game);
+        assert_eq!(
+            capture(LaunchPlan::External, true, 72),
+            Capture::WindowWithFallback(72)
+        );
+    }
+
+    #[test]
+    fn responsive_grid_fits_the_content_area() {
+        for viewport in 900..=3840 {
+            let width = cover_width(viewport as f32);
+            let available = viewport as f32 - 576.;
+            let columns = ((available + 12.) / (width + 18.)).floor();
+            assert!(columns >= 2. && (120. ..=160.).contains(&width));
+            assert!(columns * (width + 18.) - 12. <= available);
+        }
     }
 
     #[test]

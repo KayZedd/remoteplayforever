@@ -20,9 +20,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::sidebar::{
-    Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
-};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -93,9 +90,24 @@ struct LibraryDisk {
     shortcuts: Vec<crate::steam_art::Shortcut>,
     playtimes: std::collections::HashMap<u32, u64>,
     art: std::collections::HashMap<PathBuf, FoundArt>,
+    preview: Option<(PathBuf, LaunchPlan)>,
 }
 
 impl LibraryDisk {
+    /// Animation frames must not walk steamapps and reread every manifest.
+    /// Keep a single preview until the selection or library changes. The
+    /// launcher independently resolves the target again when starting.
+    fn preview(&mut self, path: &Path, detect: impl FnOnce(&Path) -> LaunchPlan) -> LaunchPlan {
+        if let Some((cached, plan)) = &self.preview
+            && cached == path
+        {
+            return *plan;
+        }
+        let plan = detect(path);
+        self.preview = Some((path.to_owned(), plan));
+        plan
+    }
+
     /// The art of `path`, found with `find` the first time it is asked for.
     fn art(&mut self, path: &Path, find: impl FnOnce(&Self) -> FoundArt) -> FoundArt {
         if let Some(art) = self.art.get(path) {
@@ -151,6 +163,7 @@ pub fn run(autostart: Option<(PathBuf, Vec<String>)>, demo: bool) -> anyhow::Res
         .with_assets(icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            theme::sync_motion(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -197,6 +210,8 @@ pub struct Shell {
     entries: Vec<Entry>,
     page: Page,
     filter: Filter,
+    hovered_card: Option<usize>,
+    details_open: bool,
     path_input: Entity<InputState>,
     args_input: Entity<InputState>,
     search_input: Entity<InputState>,
@@ -305,7 +320,6 @@ impl Shell {
 
         let subscriptions =
             vec![
-                cx.observe_window_appearance(window, |_, window, cx| theme::sync(window, cx)),
                 cx.subscribe_in(&path_input, window, |this, _, event: &InputEvent, _, cx| {
                     match event {
                         InputEvent::PressEnter { .. } => this.launch_from_inputs(cx),
@@ -445,6 +459,8 @@ impl Shell {
             entries: Vec::new(),
             page: Page::Library,
             filter: Filter::All,
+            hovered_card: None,
+            details_open: false,
             path_input,
             args_input,
             search_input,
@@ -674,7 +690,7 @@ impl Shell {
             shortcuts: crate::steam_art::shortcuts(&users),
             playtimes: crate::steam::playtimes(&users),
             users,
-            art: Default::default(),
+            ..Default::default()
         };
     }
 
@@ -792,9 +808,9 @@ impl Shell {
     }
 
     /// How `path` would be launched. Demo games have no files to look at, so their library entry decides.
-    fn plan_for(&self, path: &Path) -> LaunchPlan {
+    fn plan_for(&mut self, path: &Path) -> LaunchPlan {
         if self.demo.is_none() {
-            return LaunchPlan::for_target(path);
+            return self.disk.preview(path, LaunchPlan::for_target);
         }
         match self
             .entries
@@ -1117,95 +1133,156 @@ impl Shell {
             )
         };
 
-        let item = |page: Page, label: &'static str, icon: IconName, cx: &Context<Self>| {
-            SidebarMenuItem::new(label)
-                .icon(icon)
-                .active(self.page == page)
+        let accent = theme.sidebar_accent;
+        let item = |page: Page, filter: Option<Filter>, label: &'static str, icon: IconName| {
+            let selected = self.page == page && filter.is_none_or(|f| f == self.filter);
+            h_flex()
+                .id(label)
+                .w_full()
+                .h(px(40.))
+                .px_3()
+                .gap_3()
+                .cursor_pointer()
+                .rounded(theme.radius)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                .when(selected, |s| s.font_semibold().text_color(theme.primary))
+                .child(Icon::new(icon).with_size(px(17.)))
+                .child(div().flex_1().child(label))
+                .when_some(filter, |row, filter| {
+                    row.child(mono(library::count(&self.entries, filter).to_string(), cx).text_xs())
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
+                    if let Some(f) = filter {
+                        this.filter = f;
+                        this.library_scroll.set_offset(point(px(0.), px(0.)));
+                    }
                     cx.notify();
                 }))
+                .with_spring(
+                    label,
+                    glide(if selected { 1. } else { 0. }),
+                    move |row, t| row.bg(accent.opacity(t)).pl(px(12. + t * 3.)),
+                )
         };
 
-        Sidebar::new("nav")
-            .w(px(220.))
-            .header(
-                SidebarHeader::new().child(
-                    h_flex()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .size_8()
-                                .rounded(theme.radius)
-                                .bg(theme.sidebar_primary)
-                                .text_color(theme.sidebar_primary_foreground)
-                                .child(Icon::new(IconName::Gamepad2).small()),
-                        )
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(div().text_sm().font_semibold().child("RemotePlayForever"))
-                                .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(concat!("v", env!("CARGO_PKG_VERSION")))
-                                        .when(self.demo.is_some(), |this| {
-                                            this.child(
-                                                Tag::warning().small().outline().child("Demo"),
-                                            )
-                                        }),
-                                ),
-                        ),
-                ),
+        v_flex()
+            .flex_none()
+            .w(px(196.))
+            .h_full()
+            .p_3()
+            .gap_1()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .py_3()
+                    .px_1()
+                    .child(img("forever.svg").w(px(43.)).h(px(32.)))
+                    .child(
+                        v_flex()
+                            .child(
+                                div()
+                                    .font_bold()
+                                    .text_size(px(16.))
+                                    .line_height(px(19.))
+                                    .child("RemotePlay"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .font_medium()
+                                    .text_sm()
+                                    .child("Forever"),
+                            ),
+                    ),
             )
-            .child(SidebarMenu::new().children([
+            .child(
+                div()
+                    .child(tr("Library", "Biblioteka"))
+                    .font_medium()
+                    .px_3()
+                    .pt_5()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground),
+            )
+            .children(Filter::ALL.map(|f| {
                 item(
                     Page::Library,
-                    tr("Library", "Biblioteka"),
-                    IconName::Library,
-                    cx,
-                ),
-                item(Page::Guide, tr("Guide", "Poradnik"), IconName::BookOpen, cx),
-                item(
-                    Page::Settings,
-                    tr("Settings", "Ustawienia"),
-                    IconName::Settings,
-                    cx,
-                ),
-            ]))
-            .footer(
-                SidebarFooter::new().child(
-                    v_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .text_xs()
-                                .child(div().size_2().flex_none().rounded_full().bg(dot))
-                                .child(steam_text),
-                        )
-                        .when(self.steam_found && !self.steam_running, |this| {
-                            this.child(
-                                Button::new("start-steam")
-                                    .outline()
-                                    .xsmall()
-                                    .w_full()
-                                    .label(tr("Start Steam", "Uruchom Steam"))
-                                    .on_click(|_, _, _| {
-                                        let _ = std::process::Command::new("explorer")
-                                            .arg("steam://open/main")
-                                            .spawn();
-                                    }),
+                    Some(f),
+                    f.label(),
+                    match f {
+                        Filter::All => IconName::Library,
+                        Filter::Recent => IconName::AlarmClock,
+                        Filter::Steam => IconName::Gamepad2,
+                        Filter::Custom => IconName::FolderOpen,
+                    },
+                )
+            }))
+            .child(div().my_3().h(px(1.)).bg(theme.border))
+            .child(item(
+                Page::Guide,
+                None,
+                tr("Guide", "Poradnik"),
+                IconName::BookOpen,
+            ))
+            .child(item(
+                Page::Settings,
+                None,
+                tr("Settings", "Ustawienia"),
+                IconName::Settings,
+            ))
+            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .font_medium()
+                            .child(
+                                div()
+                                    .p(px(4.))
+                                    .rounded_full()
+                                    .bg(dot.opacity(0.15))
+                                    .child(div().size_2().rounded_full().bg(dot)),
                             )
-                        }),
-                ),
+                            .child(steam_text),
+                    )
+                    .when(self.steam_found && !self.steam_running, |this| {
+                        this.child(
+                            Button::new("start-steam")
+                                .outline()
+                                .xsmall()
+                                .w_full()
+                                .label(tr("Start Steam", "Uruchom Steam"))
+                                .on_click(|_, _, _| {
+                                    let _ = std::process::Command::new("explorer")
+                                        .arg("steam://open/main")
+                                        .spawn();
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .px_3()
+                    .pt_1()
+                    .gap_2()
+                    .text_color(theme.muted_foreground)
+                    .text_xs()
+                    .child(mono(concat!("v", env!("CARGO_PKG_VERSION")), cx))
+                    .when(self.demo.is_some(), |s| {
+                        s.child(Tag::warning().small().outline().child("Demo"))
+                    }),
             )
     }
 
@@ -1373,9 +1450,37 @@ fn muted_text(text: impl Into<SharedString>, cx: &App) -> Div {
 
 fn page_title(title: &'static str, subtitle: &'static str, cx: &App) -> Div {
     v_flex()
+        .flex_none()
         .gap_1()
-        .child(div().text_xl().font_semibold().child(title))
+        .child(reveal("page-title", heading(title), 0))
         .child(muted_text(subtitle, cx).text_sm())
+}
+
+fn heading(title: &'static str) -> Div {
+    div()
+        .font_family("Segoe UI Variable Display")
+        .font_bold()
+        .text_size(px(27.))
+        .line_height(px(36.))
+        .child(title)
+}
+
+// Relative offsets leave the scroll geometry and hit targets of adjacent rows intact.
+// GPUI skips animation frames when the system requests reduced motion.
+fn reveal(id: impl Into<ElementId>, element: Div, delay_ms: u64) -> impl IntoElement {
+    let duration = 220 + delay_ms;
+    element.relative().with_animation(
+        id,
+        Animation::new(Duration::from_millis(duration)),
+        move |el, progress| {
+            let remaining = ((1. - progress) * duration as f32 / 220.).min(1.).powi(3);
+            el.top(px(7. * remaining)).opacity(1. - remaining)
+        },
+    )
+}
+
+fn glide(target: f32) -> SpringAnimation<f32> {
+    SpringAnimation::new(SpringConfig::new(1024., 64., 1.)).to(target)
 }
 
 #[cfg(test)]
@@ -1386,7 +1491,7 @@ mod tests {
 
     #[test]
     fn covers_come_from_the_pick_then_steam_artwork_then_the_library_cache() {
-        let root = std::env::temp_dir().join(format!("rpf-covers-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rpf-gui-covers-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let user = root.join("userdata").join("7");
         let grid = user.join("config").join("grid");
@@ -1468,6 +1573,26 @@ mod tests {
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
         list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn preview_reuses_only_the_current_game_until_reload() {
+        let mut disk = LibraryDisk::default();
+        let a = Path::new("a.exe");
+        let b = Path::new("b.exe");
+        let steam = LaunchPlan::SteamApp { appid: 10 };
+        assert_eq!(disk.preview(a, |_| steam), steam);
+        assert_eq!(disk.preview(a, |_| panic!("redraw read manifests")), steam);
+        assert_eq!(
+            disk.preview(b, |_| LaunchPlan::External),
+            LaunchPlan::External
+        );
+        assert_eq!(
+            disk.preview(a, |_| LaunchPlan::External),
+            LaunchPlan::External
+        );
+        disk = LibraryDisk::default();
+        assert_eq!(disk.preview(a, |_| steam), steam);
     }
 
     #[test]

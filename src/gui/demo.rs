@@ -122,6 +122,8 @@ pub fn config(mut config: Config, now: u64) -> (Config, Vec<SteamApp>) {
     let (steam, recent) = library(now);
     config.recent_games = recent;
     config.recent_games.extend(unplayed_others());
+    // Scripted invitations must not overwrite the user’s clipboard.
+    config.copy_link_automatically = false;
     config.read_only = true;
     (config, steam)
 }
@@ -272,6 +274,7 @@ mod tests {
         };
         let (cfg, steam) = config(real, 1_800_000_000);
         assert!(cfg.read_only);
+        assert!(!cfg.copy_link_automatically);
         assert_eq!(cfg.stream_bitrate_mbps, 30);
         let (made_up_steam, mut made_up_recent) = library(1_800_000_000);
         made_up_recent.extend(unplayed_others());

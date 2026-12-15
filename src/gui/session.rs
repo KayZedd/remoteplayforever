@@ -1,6 +1,6 @@
 //! A running Remote Play Together session: host events folded into view state, and the dock that shows it.
 
-use super::{Shell, mono, muted_text};
+use super::{Shell, mono, muted_text, reveal};
 use crate::i18n::tr;
 use crate::runner::{ActiveLaunch, LaunchPlan};
 use crate::session::{HostCommand, HostEvent, InputKind};
@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -19,6 +20,8 @@ pub struct SessionView {
     /// Host warnings, each shown once for the rest of the session.
     pub warnings: Vec<String>,
     pub link: Option<String>,
+    /// Animate new links once without embedding invite URLs in element IDs.
+    pub(super) link_revision: usize,
     pub ready: bool,
     pub motion: bool,
     pub guest_connected: bool,
@@ -29,6 +32,17 @@ pub struct SessionView {
 }
 
 impl SessionView {
+    /// Player names and connection notifications can arrive in either order.
+    fn guest_summary(&self) -> (bool, String) {
+        if !self.guests.is_empty() {
+            (true, self.guests.join(", "))
+        } else if self.guest_connected {
+            (true, tr("Guest connected", "Gość połączony").into())
+        } else {
+            (false, tr("Waiting for a guest", "Czekam na gościa").into())
+        }
+    }
+
     /// Folds one host event into the view. Returns a guest link that should go on the clipboard.
     pub fn apply(&mut self, event: HostEvent, copy_link: bool) -> Option<String> {
         match event {
@@ -46,7 +60,10 @@ impl SessionView {
                     )
                 }
                 .into();
-                self.link = Some(url.clone());
+                if self.link.as_ref() != Some(&url) {
+                    self.link_revision = self.link_revision.wrapping_add(1);
+                    self.link = Some(url.clone());
+                }
                 return copy_link.then_some(url);
             }
             HostEvent::MotionDisabled => self.motion = false,
@@ -133,35 +150,92 @@ impl Shell {
         let theme = cx.theme().clone();
         let view = &session.view;
 
-        let (dot, state) = if view.finished {
-            (theme.muted_foreground, tr("ended", "zakończona"))
+        let (phase_id, accent, state, icon) = if view.finished {
+            (
+                "dock-ended",
+                theme.muted_foreground,
+                tr("Ended", "Zakończona"),
+                IconName::CircleStop,
+            )
         } else if view.ready {
-            (theme.success, tr("live", "aktywna"))
+            (
+                "dock-live",
+                theme.success,
+                tr("Live", "Aktywna"),
+                IconName::Radio,
+            )
         } else {
-            (theme.warning, tr("starting", "startuje"))
+            (
+                "dock-starting",
+                theme.warning,
+                tr("Starting", "Startuje"),
+                IconName::Radio,
+            )
         };
 
+        let guests = (view.ready && !view.finished).then(|| {
+            let (connected, names) = view.guest_summary();
+            h_flex()
+                .id("connected-guests")
+                .gap_1p5()
+                .max_w(px(174.))
+                .text_xs()
+                .text_color(if connected {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                })
+                .child(Icon::new(IconName::Users).xsmall())
+                .child(reveal(
+                    (
+                        "guest-arrival",
+                        view.guests.len() * 2 + usize::from(connected),
+                    ),
+                    div().min_w_0().truncate().child(names.clone()),
+                    30,
+                ))
+                .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx))
+        });
+        let status = view.status.clone();
         let header = h_flex()
             .gap_3()
-            .child(div().size_2().flex_none().rounded_full().bg(dot))
+            .child(reveal(
+                phase_id,
+                h_flex()
+                    .flex_none()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .rounded_full()
+                    .bg(accent.opacity(0.12))
+                    .text_color(accent)
+                    .text_xs()
+                    .font_semibold()
+                    .child(Icon::new(icon).small())
+                    .child(state),
+                0,
+            ))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .truncate()
-                                    .child(session.launch.game_name.clone()),
-                            )
-                            .child(div().text_xs().text_color(dot).child(state)),
+                        div()
+                            .font_semibold()
+                            .truncate()
+                            .child(session.launch.game_name.clone()),
                     )
-                    .child(muted_text(view.status.clone(), cx).text_xs().truncate()),
+                    .child(
+                        muted_text(status.clone(), cx)
+                            .id("session-status")
+                            .text_xs()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(status.clone()).build(window, cx)
+                            }),
+                    ),
             )
+            .children(guests)
             .child(if view.finished {
                 Button::new("close-session")
                     .ghost()
@@ -210,20 +284,29 @@ impl Shell {
                 .child(warning.clone())
         });
 
+        // Keep long warnings and expanded help scrollable even at minimum window height.
+        let panel = |content: Div| {
+            div()
+                .id("session-dock")
+                .flex_none()
+                .max_h(px(280.))
+                .overflow_y_scroll()
+                .border_t_1()
+                .border_color(accent.opacity(0.4))
+                .bg(theme.sidebar)
+                .child(content)
+                .into_any_element()
+        };
         let mut dock = v_flex()
-            .flex_none()
-            .gap_3()
-            .px_6()
-            .py_4()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
+            .gap_2p5()
+            .px_5()
+            .py_3()
             .child(header)
             .children(error)
             .children(warnings);
 
         if view.finished {
-            return Some(dock.into_any_element());
+            return Some(panel(dock));
         }
 
         if let Some(link) = view.link.clone() {
@@ -231,7 +314,8 @@ impl Shell {
             dock = dock.child(
                 h_flex()
                     .gap_2()
-                    .child(
+                    .child(reveal(
+                        ("link-arrival", view.link_revision),
                         h_flex()
                             .flex_1()
                             .min_w_0()
@@ -240,11 +324,12 @@ impl Shell {
                             .h_8()
                             .rounded(theme.radius)
                             .border_1()
-                            .border_color(theme.input)
-                            .bg(theme.background)
-                            .child(Icon::new(IconName::Link).xsmall().text_color(theme.muted_foreground))
+                            .border_color(theme.ring.opacity(0.32))
+                            .bg(theme.ring.opacity(0.06))
+                            .child(Icon::new(IconName::Link).small().text_color(theme.ring))
                             .child(div().text_xs().truncate().child(mono(link, cx))),
-                    )
+                        45,
+                    ))
                     .child(
                         Button::new("copy-link")
                             .primary()
@@ -342,27 +427,14 @@ impl Shell {
                         cx.notify();
                     }))
             });
-            let guests = if !view.guests.is_empty() {
-                div().text_color(theme.success).child(format!(
-                    "{}: {}",
-                    tr("Connected", "Połączeni"),
-                    view.guests.join(", ")
-                ))
-            } else if view.guest_connected {
-                div()
-                    .text_color(theme.success)
-                    .child(tr("Guest connected", "Gość połączony"))
-            } else {
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(tr("Waiting for a guest...", "Czekam na gościa..."))
-            };
-
             dock = dock.child(
                 h_flex()
                     .flex_wrap()
-                    .gap_x_5()
+                    .gap_x_4()
                     .gap_y_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border)
                     .text_sm()
                     .child(
                         div()
@@ -388,13 +460,6 @@ impl Shell {
                                 }
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .ml_auto()
-                            .child(Icon::new(IconName::Users).xsmall().text_color(theme.muted_foreground))
-                            .child(guests.text_xs()),
                     ),
             );
         }
@@ -408,6 +473,10 @@ impl Shell {
                     .child(
                         h_flex()
                             .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(theme.radius)
+                            .bg(theme.warning.opacity(0.1))
                             .text_color(theme.warning)
                             .child(Icon::new(IconName::TriangleAlert).xsmall())
                             .child(tr(
@@ -449,7 +518,7 @@ impl Shell {
             );
         }
 
-        Some(dock.into_any_element())
+        Some(panel(dock))
     }
 }
 
@@ -458,6 +527,15 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    #[test]
+    fn link_motion_restarts_only_for_a_different_invite() {
+        let mut view = SessionView::default();
+        for (link, revision) in [("first", 1), ("first", 1), ("next", 2)] {
+            view.apply(HostEvent::Link(link.into()), false);
+            assert_eq!(view.link_revision, revision);
+        }
+    }
 
     #[test]
     fn link_event_is_copied_only_when_enabled() {
@@ -493,6 +571,19 @@ mod tests {
         assert_eq!(view.status, "hi");
         assert!(view.ready && view.guest_connected);
         assert_eq!(view.error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn guest_summary_accepts_either_event_order() {
+        let mut view = SessionView::default();
+        assert!(!view.guest_summary().0);
+        view.apply(HostEvent::GuestConnected, false);
+        assert!(view.guest_summary().0);
+        for connected in [false, true] {
+            view.guest_connected = connected;
+            view.guests = vec!["Ala".into(), "Łukasz".into()];
+            assert_eq!(view.guest_summary(), (true, "Ala, Łukasz".into()));
+        }
     }
 
     #[test]

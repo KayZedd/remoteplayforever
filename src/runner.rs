@@ -210,7 +210,7 @@ pub fn force_window_stream(on: bool) {
 }
 
 /// `window_stream` from the settings, or forced by the command line.
-fn window_stream_wanted(setting: bool) -> bool {
+pub(crate) fn window_stream_wanted(setting: bool) -> bool {
     setting || FORCE_WINDOW_STREAM.load(std::sync::atomic::Ordering::Relaxed)
 }
 

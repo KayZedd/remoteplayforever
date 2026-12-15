@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::input::{Input, NumberInput};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable, StyledExt, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -48,21 +48,23 @@ pub fn digits_only(text: &str) -> bool {
     text.chars().all(|c| c.is_ascii_digit())
 }
 
-fn section(title: &'static str, cx: &App) -> Div {
+fn section(icon: IconName, title: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
-        .max_w(px(720.))
+        .flex_none()
+        .bg(theme.sidebar)
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border)
         .child(
-            div()
+            h_flex()
+                .gap_3()
                 .px_5()
                 .py_3()
                 .border_b_1()
                 .border_color(theme.border)
-                .text_sm()
                 .font_semibold()
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
                 .child(title),
         )
 }
@@ -100,12 +102,12 @@ fn details_mark(id: &'static str, text: &'static str, cx: &App) -> Stateful<Div>
         .size_4()
         .rounded_full()
         .border_1()
-        .border_color(theme.muted_foreground)
+        .border_color(theme.ring)
         .flex()
         .items_center()
         .justify_center()
         .text_xs()
-        .text_color(theme.muted_foreground)
+        .text_color(theme.ring)
         .cursor_default()
         .child("?")
         .tooltip(move |window, cx| {
@@ -122,12 +124,12 @@ fn row_with_details(
 ) -> Div {
     let label = h_flex()
         .gap_1p5()
-        .child(div().text_sm().child(label))
+        .child(div().min_w_0().text_sm().font_medium().child(label))
         .when_some(details, |this, (id, text)| {
             this.child(details_mark(id, text, cx))
         });
     h_flex()
-        .gap_6()
+        .gap_4()
         .px_5()
         .py_3()
         .justify_between()
@@ -201,9 +203,9 @@ impl Shell {
             .id("settings")
             .size_full()
             .overflow_y_scroll()
-            .px_8()
-            .py_6()
-            .gap_6()
+            .px_6()
+            .py_5()
+            .gap_4()
             .child(super::page_title(
                 tr("Settings", "Ustawienia"),
                 tr(
@@ -212,8 +214,9 @@ impl Shell {
                 ),
                 cx,
             ))
-            .child(
-                section(tr("Streaming", "Strumieniowanie"), cx)
+            .child(super::reveal(
+                "settings-radio",
+                section(IconName::Radio, tr("Streaming", "Strumieniowanie"), cx)
                     .child(row(
                         tr("Picture quality for guests", "Jakość obrazu dla gości"),
                         Some(tr(
@@ -265,9 +268,11 @@ impl Shell {
                                     }),
                             ),
                     ),
-            )
-            .child(
-                section(tr("Interface", "Interfejs"), cx)
+                30,
+            ))
+            .child(super::reveal(
+                "settings-monitor",
+                section(IconName::Monitor, tr("Interface", "Interfejs"), cx)
                     .child(row(tr("Language", "Język"), None, languages, cx))
                     .child(row(
                         tr(
@@ -339,9 +344,11 @@ impl Shell {
                         }),
                         cx,
                     )),
-            )
-            .child(
-                section(tr("Guests", "Goście"), cx)
+                60,
+            ))
+            .child(super::reveal(
+                "settings-users",
+                section(IconName::Users, tr("Guests", "Goście"), cx)
                     .child(
                         div().px_5().pt_3().child(
                             muted_text(
@@ -406,9 +413,11 @@ impl Shell {
                                 }),
                         )
                     }),
-            )
-            .child(
-                section(tr("Data", "Dane"), cx)
+                90,
+            ))
+            .child(super::reveal(
+                "settings-folderopen",
+                section(IconName::FolderOpen, tr("Data", "Dane"), cx)
                     .child(
                         h_flex()
                             .px_5()
@@ -498,14 +507,15 @@ impl Shell {
                                 cx,
                             )),
                     ),
-            )
+                120,
+            ))
     }
 }
 
 fn path_line(label: &'static str, path: String, cx: &App) -> Div {
     h_flex()
         .gap_2()
-        .child(div().flex_none().child(format!("{label}:")))
+        .child(div().flex_none().w(px(110.)).child(label))
         .child(div().min_w_0().truncate().child(mono(path, cx)))
 }
 
