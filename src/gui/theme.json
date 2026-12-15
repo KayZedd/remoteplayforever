@@ -86,8 +86,8 @@
         "tab_bar.background": "#00000000",
         "tab_bar.segmented.background": "#202022",
 
-        "switch.background": "#3a3a3e",
-        "switch.thumb.background": "#ffffff",
+        "switch.background": "#69696f",
+        "switch.thumb.background": "#101011",
         "skeleton.background": "#202022",
         "progress.bar.background": "#f4f4f3",
         "scrollbar.background": "#00000000",

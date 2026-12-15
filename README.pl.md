@@ -51,7 +51,7 @@ Panel sesji pokazuje link, przycisk **Kolejny gość** (jeden link to jedna osob
 
 Plik `.exe` gry możesz też przeciągnąć na okno albo wcisnąć Enter w polu ścieżki.
 
-Aplikacja ma stały ciemny motyw. Filtry biblioteki są w bocznym menu. Przed startem sprawdź, co zobaczą goście, szczególnie gdy włączone jest awaryjne udostępnianie pulpitu. Aby ograniczyć ruch, wyłącz efekty animacji w ustawieniach dostępności Windows i uruchom aplikację ponownie. W trybie `--demo` przykładowe linki nie trafiają automatycznie do schowka.
+Aplikacja ma stały ciemny motyw. Biały przełącznik z suwakiem po prawej oznacza włączenie, a szary z suwakiem po lewej wyłączenie. Filtry biblioteki są w bocznym menu. Przed startem sprawdź, co zobaczą goście, szczególnie gdy włączone jest awaryjne udostępnianie pulpitu. Aby ograniczyć ruch, wyłącz efekty animacji w ustawieniach dostępności Windows i uruchom aplikację ponownie. W trybie `--demo` przykładowe linki nie trafiają automatycznie do schowka.
 
 Język (przy pierwszym starcie zgodny z Windows), domyślne uprawnienia gości, kopiowanie linku do schowka i sprawdzanie aktualizacji są na zakładce **Ustawienia**. Sprawdzanie to jedno anonimowe zapytanie do github.com przy starcie, można je wyłączyć. W **Ustawienia > Strumieniowanie** są bitrate hosta na gościa i **Jakość obrazu dla gości** (Wybiera gość / Szybka / Zrównoważona / Piękna): stała jakość obowiązuje wszystkich przez całą sesję i blokuje wybór w nakładce gości.
 

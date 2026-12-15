@@ -51,7 +51,7 @@ The session dock at the bottom of the window shows the link, an **Another guest*
 
 You can also drag the game's `.exe` onto the window, or press Enter in the path field.
 
-The launcher uses a dark theme. The sidebar filters the library. Check the sharing notice before launch, especially when desktop fallback is enabled. To reduce motion, disable animation effects in Windows accessibility settings and restart the app. In `--demo`, sample invite links stay out of the clipboard unless you copy them.
+The launcher uses a dark theme. A white switch with the thumb on the right means on. A gray switch with the thumb on the left means off. The sidebar filters the library. Check the sharing notice before launch, especially when desktop fallback is enabled. To reduce motion, disable animation effects in Windows accessibility settings and restart the app. In `--demo`, sample invite links stay out of the clipboard unless you copy them.
 
 Language (follows Windows on first start), default guest permissions, clipboard behaviour and the update check are on the **Settings** page. The update check is one anonymous request to github.com on start and can be switched off.
 

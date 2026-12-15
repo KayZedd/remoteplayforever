@@ -17,6 +17,7 @@ icon_assets!(
         Users,
         UserPlus,
         CircleStop,
+        CircleQuestionMark,
         Monitor,
         Radio,
         Move3d,
@@ -117,6 +118,13 @@ fn sleeve(index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_help_includes_the_combined_question_and_ring_icon() {
+        let path = gpui_kit::assets::IconName::CircleQuestionMark.path();
+        assert!(AppAssets.load(&path).unwrap().is_some());
+    }
+
     #[test]
     fn fallback_art_is_bounded_and_embedded() {
         for name in SLEEVES {
