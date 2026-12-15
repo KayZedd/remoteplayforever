@@ -20,9 +20,15 @@ const LAUNCHER_HANDOFF: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(300);
 
 pub fn get_log_path() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
+    // Tests log too; their made-up games and bitrates must not land in the user's log,
+    // whose tail goes into diagnostic reports.
+    let base = if cfg!(test) {
+        std::env::temp_dir().join("rpf-test")
+    } else {
+        std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir())
+    };
     let dir = base.join("RemotePlayForever");
     let _ = std::fs::create_dir_all(&dir);
     dir.join("launch.log")
@@ -542,6 +548,15 @@ mod tests {
         let path = dir.join("launch.log");
         std::fs::write(&path, vec![b'x'; bytes]).unwrap();
         path
+    }
+
+    #[test]
+    fn tests_never_write_the_users_log() {
+        let path = get_log_path();
+        assert!(path.starts_with(std::env::temp_dir().join("rpf-test")));
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            assert!(!path.starts_with(PathBuf::from(local).join("RemotePlayForever")));
+        }
     }
 
     #[test]

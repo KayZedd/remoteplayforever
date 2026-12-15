@@ -429,4 +429,36 @@ mod tests {
         assert!(out.ends_with("ours\n"));
         assert!(out.contains("Steam 32-bit overlay helper: unknown\n"));
     }
+
+    /// Unmasked SteamID64s left in `text` (the 7656119... range of individual accounts).
+    fn bare_steam_ids(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|w| w.len() == 17 && w.starts_with("7656119"))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "reads this machine's Steam install and launch.log; run by hand"]
+    fn the_report_from_this_machine_leaks_nothing() {
+        let steam = crate::steam::SteamInstallation::detect().expect("Steam installed");
+        let report = collect(&Config::default(), Some(&steam.steam_path), 1);
+        let real_log = std::env::var("LOCALAPPDATA")
+            .map(|d| read_lossy(&Path::new(&d).join("RemotePlayForever").join("launch.log")))
+            .unwrap_or_default();
+        let profile = std::env::var("USERPROFILE").ok();
+        let masked_log = redact(&real_log, profile.as_deref());
+        for text in [&report, &masked_log] {
+            assert_eq!(bare_steam_ids(text), Vec::<&str>::new());
+            assert!(!text.contains("s.team/p/"), "invite link left");
+            assert!(
+                !text.contains("s.team/remoteplay/connect/"),
+                "join link left"
+            );
+            if let Some(profile) = &profile {
+                assert!(!text.to_lowercase().contains(&profile.to_lowercase()));
+            }
+        }
+        assert!(report.contains("Steam client"), "{report}");
+        println!("{report}");
+    }
 }

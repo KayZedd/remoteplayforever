@@ -278,4 +278,28 @@ mod tests {
         assert_eq!(grid_cover(&all, 71), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[test]
+    #[ignore = "reads this machine's Steam userdata; run by hand"]
+    fn this_machines_shortcuts_and_grid_art_resolve() {
+        let steam = crate::steam::SteamInstallation::detect().expect("Steam installed");
+        let users = user_dirs(&steam.steam_path, crate::steam::active_user());
+        assert!(!users.is_empty(), "no Steam userdata folder");
+        let found = shortcuts(&users);
+        for s in &found {
+            // Steam marks shortcut ids with the top bit.
+            assert!(s.appid & 0x8000_0000 != 0, "{s:?}");
+            assert!(!s.exe.as_os_str().is_empty(), "{s:?}");
+            assert_eq!(shortcut_appid(&found, &s.exe), Some(s.appid));
+        }
+        let with_art = found
+            .iter()
+            .filter(|s| grid_cover(&users, s.appid).is_some())
+            .count();
+        println!(
+            "{} user dirs, {} shortcuts, {with_art} with portrait art",
+            users.len(),
+            found.len()
+        );
+    }
 }

@@ -317,25 +317,24 @@ pub fn scan_guests(payload: &[u8], live_group: u32, host_steam: u64) -> Vec<Gues
     found
 }
 
-/// Steam's per-player input setters, in the byte order `GetPerUserInputSettings` reports.
-const INPUT_SETTERS: [&str; 3] = [
-    "SetPerUserKeyboardInputEnabled",
-    "SetPerUserMouseInputEnabled",
-    "SetPerUserControllerInputEnabled",
-];
+/// The setter calls that give a player the input permissions in `want`. All three are written
+/// every time: Steam has no getter this process can call (see [`IN_PROCESS_ONLY`]).
+pub fn input_changes(want: GuestInputs) -> [(&'static str, bool); 3] {
+    [
+        ("SetPerUserKeyboardInputEnabled", want.keyboard),
+        ("SetPerUserMouseInputEnabled", want.mouse),
+        ("SetPerUserControllerInputEnabled", want.controller),
+    ]
+}
 
-/// The setter calls that bring a player's input permissions from `actual` (what Steam reports,
-/// `None` when it cannot say) to `want`. The heartbeat reapplies `want` every few seconds, so
-/// reading first keeps it from writing anything while Steam already agrees.
-pub fn input_changes(actual: Option<[bool; 3]>, want: GuestInputs) -> Vec<(&'static str, bool)> {
-    let want = [want.keyboard, want.mouse, want.controller];
-    INPUT_SETTERS
-        .iter()
-        .zip(want)
-        .enumerate()
-        .filter(|(ix, _)| actual.is_none_or(|actual| actual[*ix] != want[*ix]))
-        .map(|(_, (name, on))| (*name, on))
-        .collect()
+/// Methods the client implements but refuses over the IPC pipe this process talks through.
+/// Steam asserts "Cannot call ... in cross-process pipe!" and the next call on the pipe never
+/// returns, which hangs the session host until it is killed (seen on client 1794536281).
+const IN_PROCESS_ONLY: [&str; 1] = ["GetPerUserInputSettings"];
+
+/// Whether the session host may call this `IClientRemoteClientManager` method at all.
+pub fn ipc_callable(name: &str) -> bool {
+    !IN_PROCESS_ONLY.contains(&name)
 }
 
 /// Player identities `(steam id, guest id)` that input permissions are written to. A link slot
@@ -632,6 +631,10 @@ impl Host {
     }
 
     fn method(&self, name: &str) -> Option<*const c_void> {
+        if !ipc_callable(name) {
+            log(&format!("rpt: {name} only works inside Steam; not called"));
+            return None;
+        }
         self.names.get(name).map(|&i| unsafe { vfn(self.rcm, i) })
     }
 
@@ -858,24 +861,13 @@ impl Host {
             group_id: group,
             ..Default::default()
         };
-        for (name, on) in input_changes(self.input_settings(&player), self.want) {
+        for (name, on) in input_changes(self.want) {
             if let Some(f) = self.method(name) {
                 let f: unsafe extern "C" fn(*mut c_void, *const RemotePlayPlayer, u8) =
                     unsafe { std::mem::transmute(f) };
                 unsafe { f(self.rcm, &player, u8::from(on)) }
             }
         }
-    }
-
-    /// What Steam has for this player as `[keyboard, mouse, controller]`, if it can say.
-    fn input_settings(&self, player: &RemotePlayPlayer) -> Option<[bool; 3]> {
-        let f = self.method("GetPerUserInputSettings")?;
-        let f: unsafe extern "C" fn(*mut c_void, *const RemotePlayPlayer, *mut u8) -> u8 =
-            unsafe { std::mem::transmute(f) };
-        // Steam writes three bytes; the call serializes eight.
-        let mut out = [0u8; 8];
-        (unsafe { f(self.rcm, player, out.as_mut_ptr()) } != 0)
-            .then(|| [out[0] != 0, out[1] != 0, out[2] != 0])
     }
 
     /// Same effect as the keyboard/mouse/controller icons in the overlay. Re-applied on a
@@ -1006,8 +998,6 @@ impl Host {
         None
     }
 
-    /// Disable guest input and disband the group so guests stop streaming. Exiting alone would
-    /// leave Steam's stream alive.
     /// For a window-only session: has Steam tied the game to our group yet? Steam matches the
     /// game id the overlay registered for a process against the group's, so a bound process is
     /// one whose window Steam captures for guests. Shares the desktop when it never happens.
@@ -1075,6 +1065,8 @@ impl Host {
         ));
     }
 
+    /// Disable guest input and disband the group so guests stop streaming. Exiting alone would
+    /// leave Steam's stream alive.
     fn teardown(&mut self) {
         self.want = GuestInputs {
             keyboard: false,
@@ -1294,29 +1286,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_input_permissions_that_differ_from_steams_are_written() {
+    fn all_three_input_permissions_are_written() {
         let want = GuestInputs {
             keyboard: true,
             mouse: false,
             controller: true,
         };
         assert_eq!(
-            input_changes(None, want),
-            vec![
+            input_changes(want),
+            [
                 ("SetPerUserKeyboardInputEnabled", true),
-                ("SetPerUserMouseInputEnabled", false),
-                ("SetPerUserControllerInputEnabled", true),
-            ],
-            "unknown state: write everything"
-        );
-        assert!(input_changes(Some([true, false, true]), want).is_empty());
-        assert_eq!(
-            input_changes(Some([true, true, false]), want),
-            vec![
                 ("SetPerUserMouseInputEnabled", false),
                 ("SetPerUserControllerInputEnabled", true),
             ]
         );
+    }
+
+    #[test]
+    fn methods_steam_refuses_over_ipc_are_never_called() {
+        // Calling it over the pipe hung the session host on Windows (STOP never answered).
+        assert!(!ipc_callable("GetPerUserInputSettings"));
+        assert!(ipc_callable("SetPerUserKeyboardInputEnabled"));
+        assert!(ipc_callable("GetRemotePlayTogetherGroupIDForOverlayPID"));
     }
 
     #[test]

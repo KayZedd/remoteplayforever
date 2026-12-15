@@ -48,10 +48,9 @@ The stream manager accepts 64-bit shortcut ids (`CGameID` type 2) as valid. The 
 | `DisbandRemotePlayTogetherGroup`, `ShowRemotePlayTogetherUI` | `u32` |
 | `SetRemotePlayTogetherQualityOverride` | `u32` (see below) |
 | `GetRemotePlayTogetherGroupIDForOverlayPID` | `u32` PID → `u32` group id, 0 when none |
-| `GetPerUserInputSettings` | `const RemotePlayPlayer_t*`, out pointer → bool |
 | `BIsStreamingEnabled`, `BIsStreamingDisabledBySystemPolicy` | none → bool |
 
-Every name `rpt.rs` looks up exists in this build.
+Every name `rpt.rs` looks up exists in this build. Existing is not the same as callable: see `GetPerUserInputSettings` below.
 
 ## Checking that Steam picked up the game
 
@@ -74,6 +73,8 @@ The overlay skips children whose command line contains any of these (case ignore
 ## Guest input permissions
 
 `GetPerUserInputSettings(player, out)` writes three bytes: keyboard, mouse, controller, in that order, the same fields the three `SetPerUser...InputEnabled` calls write. For the host itself it reports all three as on, and a flag on the player's group entry forces keyboard and mouse to on in the answer. It returns false when the player is not in a group.
+
+It cannot be called from another process. Over the IPC pipe the session host uses, the client asserts `Cannot call IClientRemoteClientManager::GetPerUserInputSettings in cross-process pipe!`, and the next call on that pipe never returns: the host stops answering, `STOP` included, and the bitrate it changed is only put back by the next session. Checked live on Windows with client `1794536281`. `rpt::ipc_callable` keeps the host from calling it, so input permissions are written without reading them first, every heartbeat.
 
 ## Streaming log
 
