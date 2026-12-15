@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Argument profiles per game: save the current arguments with **+**, pick a saved line before Play; Enter in the arguments field launches.
 - Refresh button in the library: reads installed Steam games, covers, play time and friends again without a restart.
 - Keyboard and gamepad navigation of the library: arrows / D-pad / left stick, Enter or A to launch, Esc or B to go back, Ctrl+F for search, F5 to refresh. XInput pads are read only while the window is in front.
+- Tray icon during a session: hide the window to the notification area (by hand or when a game starts) and bring it back with a click; global hotkey Ctrl+Alt+I copies a link for one more guest, even from inside the game.
 - New window built on GPUI: a sidebar (Library, Guide, Settings), a game library with search and filters that lists installed Steam games and recently launched games, a launch panel and a session dock. Light and dark palettes follow the Windows setting.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.

@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::*;
 
 /// What the session dock shows: the host's events folded into plain state.
@@ -81,6 +81,8 @@ pub struct ActiveSession {
     pub keyboard: bool,
     pub mouse: bool,
     pub controller: bool,
+    /// The next link goes to the clipboard whatever the setting says (asked by the hotkey).
+    pub copy_next_link: bool,
 }
 
 impl ActiveSession {
@@ -237,6 +239,28 @@ impl Shell {
                                     )
                                     .into();
                                 }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("hide-to-tray")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Minimize2)
+                            .tooltip(format!(
+                                "{} {}",
+                                tr(
+                                    "Hide the window to the notification area; click the icon to bring it back. During the session",
+                                    "Schowaj okno do obszaru powiadomień; kliknij ikonę, by je przywrócić. Podczas sesji",
+                                ),
+                                tr(
+                                    &format!("{} copies a link for one more guest.", crate::tray::HOTKEY_LABEL),
+                                    &format!("{} kopiuje link dla kolejnego gościa.", crate::tray::HOTKEY_LABEL),
+                                ),
+                            ))
+                            .disabled(self.tray.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_hidden(true);
                                 cx.notify();
                             })),
                     )

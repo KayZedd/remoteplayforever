@@ -5769,6 +5769,7 @@ dependencies = [
  "gpui-kit",
  "libloading",
  "png",
+ "raw-window-handle",
  "rfd",
  "rust-embed",
  "serde",

@@ -50,6 +50,15 @@ enum Page {
 }
 
 /// Whether a game file is there: on disk, or in the demo library when `demo` is set.
+/// The Win32 handle of `window`, as an integer so the shell stays `Send`-agnostic.
+fn window_hwnd(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
 /// Installed Steam games and the Steam folder; empty when Steam is not installed.
 fn load_steam() -> (Vec<SteamApp>, Option<PathBuf>) {
     let steam = SteamInstallation::detect().ok();
@@ -163,6 +172,14 @@ pub struct Shell {
     motion_port_input: Entity<InputState>,
     /// A message under the page header: (text, is_error).
     notice: Option<(String, bool)>,
+    /// The main window's HWND, for hiding it to the tray.
+    hwnd: Option<isize>,
+    /// Tray icon and hotkey while a session runs.
+    tray: Option<crate::tray::Tray>,
+    /// Setting up the tray was tried for the current session (it may have failed).
+    tray_tried: bool,
+    /// The window is hidden to the tray.
+    hidden: bool,
     /// Focused when no field is: arrow keys, Enter and Esc then move through the library.
     focus: FocusHandle,
     /// The library's scroll area; its children are the cards or rows.
@@ -392,6 +409,10 @@ impl Shell {
             motion_ip_input,
             motion_port_input,
             notice: None,
+            hwnd: window_hwnd(window),
+            tray: None,
+            tray_tried: false,
+            hidden: false,
             focus: cx.focus_handle(),
             library_scroll: ScrollHandle::new(),
             session: None,
@@ -416,6 +437,7 @@ impl Shell {
     /// Session events, the Steam status and the update lookup, read on a timer.
     fn tick(&mut self, tick: u32, cx: &mut Context<Self>) {
         let mut changed = self.poll_session(cx);
+        changed |= self.sync_tray(cx);
         if self.demo.is_none() && tick.is_multiple_of(STEAM_STATUS_TICKS) {
             let running = crate::steam::active_user() != 0;
             changed |= running != self.steam_running;
@@ -447,15 +469,95 @@ impl Shell {
                 self.friends = crate::steam::friends_from_host(list, self.steam_path.as_deref());
                 continue;
             }
-            if let Some(link) = session
-                .view
-                .apply(event, self.config.copy_link_automatically)
-            {
+            let is_link = matches!(event, crate::session::HostEvent::Link(_));
+            let copy = self.config.copy_link_automatically || session.copy_next_link;
+            if let Some(link) = session.view.apply(event, copy) {
                 cx.write_to_clipboard(ClipboardItem::new_string(link));
+                if session.copy_next_link
+                    && let Some(tray) = &self.tray
+                {
+                    tray.notify(
+                        tr("Guest link copied", "Link dla gościa skopiowany"),
+                        tr(
+                            "Paste it to the next friend who should join.",
+                            "Wklej go kolejnemu znajomemu, który ma dołączyć.",
+                        ),
+                    );
+                }
+            }
+            if is_link {
+                session.copy_next_link = false;
             }
         }
         session.view.finished = finished;
         changed
+    }
+
+    /// The tray icon and hotkey live exactly as long as a running session; their clicks and
+    /// presses are handled here. True when something on screen changed.
+    fn sync_tray(&mut self, cx: &mut Context<Self>) -> bool {
+        let active = self.session_active();
+        if !active {
+            self.tray_tried = false;
+            if self.tray.take().is_some() && self.hidden {
+                self.set_hidden(false);
+            }
+            return false;
+        }
+        if !self.tray_tried {
+            self.tray_tried = true;
+            let game = self
+                .session
+                .as_ref()
+                .map_or("", |s| s.launch.game_name.as_str());
+            self.tray = crate::tray::Tray::new(&format!("RemotePlayForever: {game}"));
+            match &self.tray {
+                None => crate::runner::log("Could not add the tray icon."),
+                Some(t) if !t.has_hotkey() => crate::runner::log(&format!(
+                    "{} is taken by another program; no hotkey this session.",
+                    crate::tray::HOTKEY_LABEL
+                )),
+                Some(_) => {}
+            }
+            if self.config.hide_during_session && self.tray.is_some() {
+                self.set_hidden(true);
+            }
+        }
+        let events = self.tray.as_ref().map(|t| t.events()).unwrap_or_default();
+        let changed = !events.is_empty();
+        for event in events {
+            match event {
+                crate::tray::TrayEvent::Show => self.set_hidden(false),
+                crate::tray::TrayEvent::NewLink => self.request_link(cx),
+            }
+        }
+        changed
+    }
+
+    /// Ask the session host for one more guest link and copy it when it comes.
+    fn request_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.session.as_mut().filter(|s| !s.view.finished) {
+            s.launch.send(crate::session::HostCommand::AddLink);
+            s.copy_next_link = true;
+            s.view.status = tr(
+                "Creating a link for another guest...",
+                "Tworzenie linku dla kolejnego gościa...",
+            )
+            .into();
+            cx.notify();
+        }
+    }
+
+    /// Hide the window to the tray, or bring it back. Hiding needs the tray icon to return by.
+    fn set_hidden(&mut self, hidden: bool) {
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        if hidden && self.tray.is_none() {
+            return;
+        }
+        crate::tray::set_window_visible(hwnd, !hidden);
+        self.hidden = hidden;
     }
 
     fn session_active(&self) -> bool {
@@ -813,6 +915,7 @@ impl Shell {
                     keyboard: inputs.keyboard,
                     mouse: inputs.mouse,
                     controller: inputs.controller,
+                    copy_next_link: false,
                 });
             }
             Err(e) => {

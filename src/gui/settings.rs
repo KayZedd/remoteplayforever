@@ -204,6 +204,20 @@ impl Shell {
                     ))
                     .child(row(
                         tr(
+                            "Hide the window to the tray when a game starts",
+                            "Chowaj okno do zasobnika, gdy gra startuje",
+                        ),
+                        Some(tr(
+                            "Click the tray icon to bring it back. Ctrl+Alt+I copies a link for one more guest during the session.",
+                            "Kliknij ikonę w zasobniku, by je przywrócić. Ctrl+Alt+I kopiuje link dla kolejnego gościa podczas sesji.",
+                        )),
+                        switch("hide-tray", config.hide_during_session, |c, v| {
+                            c.hide_during_session = v
+                        }),
+                        cx,
+                    ))
+                    .child(row(
+                        tr(
                             "Check GitHub for a new version on start",
                             "Przy starcie sprawdzaj na GitHubie, czy jest nowa wersja",
                         ),

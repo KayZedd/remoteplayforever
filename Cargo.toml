@@ -26,11 +26,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_XboxController",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 gpui-kit = "0.12"
+# The window's HWND, to hide it to the tray during a session.
+raw-window-handle = "0.6"
 # The toolkit's icons come through rust-embed, which reads them from the crate folder in
 # debug builds unless this is on; a debug exe copied to another machine then shows no icons.
 rust-embed = { version = "8", features = ["debug-embed"] }

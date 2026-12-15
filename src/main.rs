@@ -14,6 +14,7 @@ mod session;
 mod steam;
 mod steam_art;
 mod steam_friends;
+mod tray;
 mod ui;
 mod update;
 
