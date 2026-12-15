@@ -34,6 +34,8 @@ pub struct GameSettings {
     pub bitrate_mbps: Option<u32>,
     /// A picture the user picked as the game's cover.
     pub cover: Option<PathBuf>,
+    /// Pinned to the top of the library.
+    pub favorite: bool,
 }
 
 impl GameSettings {
@@ -44,7 +46,19 @@ impl GameSettings {
             && self.controller.is_none()
             && self.bitrate_mbps.is_none()
             && self.cover.is_none()
+            && !self.favorite
     }
+}
+
+/// Order of the library; favorites always come first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LibrarySort {
+    /// Launched from here most recently first, then the rest by name
+    #[default]
+    Recent,
+    Name,
+    /// Most played first
+    PlayTime,
 }
 
 /// How the library shows games.
@@ -77,6 +91,7 @@ pub struct Config {
     pub check_for_updates: bool,
     pub recent_games: Vec<RecentGame>,
     pub library_view: LibraryView,
+    pub library_sort: LibrarySort,
     /// Per-game overrides, one entry per executable.
     pub games: Vec<GameSettings>,
     /// Never written to disk (`--demo`, whose library is made up).
@@ -99,6 +114,7 @@ impl Default for Config {
             check_for_updates: true,
             recent_games: Vec::new(),
             library_view: LibraryView::Grid,
+            library_sort: LibrarySort::Recent,
             games: Vec::new(),
             read_only: false,
         }

@@ -1,7 +1,7 @@
 //! The game library: recent games and installed Steam games merged into one list, and its page.
 
 use super::{Shell, mono, muted_text};
-use crate::config::{GameSettings, GuestControllerMode, LibraryView, RecentGame};
+use crate::config::{GameSettings, GuestControllerMode, LibrarySort, LibraryView, RecentGame};
 use crate::i18n::tr;
 use crate::runner::LaunchPlan;
 use crate::session::{HostCommand, Presence};
@@ -37,6 +37,10 @@ pub struct Entry {
     pub cover: Option<PathBuf>,
     /// The executable's own icon, drawn on the generated cover.
     pub icon: Option<PathBuf>,
+    /// Pinned to the top.
+    pub favorite: bool,
+    /// Minutes played, as far as Steam and this app know.
+    pub play_minutes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +105,8 @@ pub fn build_entries(
             last_played: (!game.last_played.is_empty()).then(|| game.last_played.clone()),
             cover: None,
             icon: None,
+            favorite: false,
+            play_minutes: 0,
         });
     }
 
@@ -115,11 +121,38 @@ pub fn build_entries(
             last_played: None,
             cover: None,
             icon: None,
+            favorite: false,
+            play_minutes: 0,
         })
         .collect();
     rest.sort_by_key(|e| e.name.to_lowercase());
     entries.extend(rest);
     entries
+}
+
+/// Favorites first, then by `sort`. Stable: `Recent` keeps the order of `build_entries`.
+pub fn sort_entries(entries: &mut [Entry], sort: LibrarySort) {
+    match sort {
+        LibrarySort::Recent => entries.sort_by_key(|e| !e.favorite),
+        LibrarySort::Name => entries.sort_by_cached_key(|e| (!e.favorite, e.name.to_lowercase())),
+        LibrarySort::PlayTime => entries.sort_by_cached_key(|e| {
+            (
+                !e.favorite,
+                std::cmp::Reverse(e.play_minutes),
+                e.name.to_lowercase(),
+            )
+        }),
+    }
+}
+
+/// "12 h 5 min", "40 min"; `None` when never played.
+pub fn play_time(minutes: u64) -> Option<String> {
+    match minutes {
+        0 => None,
+        m if m < 60 => Some(format!("{m} min")),
+        m if m % 60 == 0 => Some(format!("{} h", m / 60)),
+        m => Some(format!("{} h {} min", m / 60, m % 60)),
+    }
 }
 
 /// Entries that pass the filter and contain `query` in their name (case-insensitive).
@@ -187,6 +220,21 @@ fn entry_tile(entry: &Entry, size: f32, cx: &App) -> Div {
             .object_fit(ObjectFit::Contain)
             .with_fallback(move || initials_tile(&name, size, dark, radius).into_any_element()),
     )
+}
+
+/// Library orders, in button order.
+const SORTS: [LibrarySort; 3] = [
+    LibrarySort::Recent,
+    LibrarySort::Name,
+    LibrarySort::PlayTime,
+];
+
+fn sort_label(sort: LibrarySort) -> &'static str {
+    match sort {
+        LibrarySort::Recent => tr("Recent", "Ostatnie"),
+        LibrarySort::Name => "A-Z",
+        LibrarySort::PlayTime => tr("Most played", "Najdłużej grane"),
+    }
 }
 
 /// Width of a grid card's cover; covers are 2:3 portrait like Steam's library art.
@@ -413,6 +461,24 @@ impl Shell {
                 }
             }));
 
+        let sort = self.config.library_sort;
+        let sorts = ButtonGroup::new("library-sort")
+            .outline()
+            .small()
+            .children(SORTS.iter().map(|s| {
+                Button::new(("sort", *s as usize))
+                    .label(sort_label(*s))
+                    .selected(*s == sort)
+            }))
+            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
+                if let Some(ix) = picked.first() {
+                    this.config.library_sort = SORTS[*ix];
+                    this.save_config();
+                    this.refresh_entries();
+                    cx.notify();
+                }
+            }));
+
         let empty_text = if !query.trim().is_empty() {
             tr(
                 "No games match the search.",
@@ -538,7 +604,7 @@ impl Shell {
                             .justify_between()
                             .gap_2()
                             .child(filters)
-                            .child(views),
+                            .child(h_flex().gap_2().child(sorts).child(views)),
                     ),
             )
             .child(body)
@@ -579,7 +645,24 @@ impl Shell {
                     .border_2()
                     .border_color(ring)
                     .hover(move |s| s.border_color(hover_ring))
-                    .child(cover(entry, CARD_WIDTH, cx)),
+                    .relative()
+                    .child(cover(entry, CARD_WIDTH, cx))
+                    .when(entry.favorite, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top(px(6.))
+                                .right(px(6.))
+                                .p(px(3.))
+                                .rounded_full()
+                                .bg(hsla(0., 0., 0., 0.55))
+                                .child(
+                                    Icon::new(IconName::StarFill)
+                                        .xsmall()
+                                        .text_color(theme.warning),
+                                ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -658,6 +741,13 @@ impl Shell {
                                     .truncate()
                                     .child(entry.name.clone()),
                             )
+                            .when(entry.favorite, |this| {
+                                this.child(
+                                    Icon::new(IconName::StarFill)
+                                        .xsmall()
+                                        .text_color(theme.warning),
+                                )
+                            })
                             .child(tag),
                     )
                     .child(
@@ -971,10 +1061,29 @@ impl Shell {
                     .game(&entry.path)
                     .is_some_and(|g| g.cover.is_some());
                 let pick_path = entry.path.clone();
+                let favorite_path = entry.path.clone();
                 let reset_path = entry.path.clone();
                 let cover_buttons = h_flex()
                     .gap_1()
                     .flex_wrap()
+                    .child(
+                        Button::new("favorite")
+                            .ghost()
+                            .xsmall()
+                            .icon(if entry.favorite {
+                                IconName::StarFill
+                            } else {
+                                IconName::Star
+                            })
+                            .label(if entry.favorite {
+                                tr("Unpin", "Odepnij")
+                            } else {
+                                tr("Pin to top", "Przypnij")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_favorite(&favorite_path, cx);
+                            })),
+                    )
                     .child(
                         Button::new("pick-cover")
                             .ghost()
@@ -1008,6 +1117,9 @@ impl Shell {
                         last_played,
                         &theme,
                     ))
+                    .when_some(play_time(entry.play_minutes), |this, time| {
+                        this.child(detail_row(tr("Played", "Czas gry"), time, &theme))
+                    })
                     .child(
                         v_flex()
                             .gap_0p5()
@@ -1401,6 +1513,52 @@ mod tests {
     use super::*;
     // The window toolkit's glob export carries its own `test` macro; keep the standard one.
     use std::prelude::v1::test;
+
+    fn named(name: &str, favorite: bool, play_minutes: u64) -> Entry {
+        Entry {
+            name: name.into(),
+            path: PathBuf::from(format!("{name}.exe")),
+            source: Source::Custom,
+            args: Vec::new(),
+            last_played: None,
+            cover: None,
+            icon: None,
+            favorite,
+            play_minutes,
+        }
+    }
+
+    fn names(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn favorites_lead_every_order() {
+        let base = vec![
+            named("delta", false, 5),
+            named("Alpha", false, 0),
+            named("charlie", true, 1),
+            named("bravo", false, 90),
+            named("echo", true, 30),
+        ];
+        let mut e = base.clone();
+        sort_entries(&mut e, LibrarySort::Recent);
+        assert_eq!(names(&e), ["charlie", "echo", "delta", "Alpha", "bravo"]);
+        let mut e = base.clone();
+        sort_entries(&mut e, LibrarySort::Name);
+        assert_eq!(names(&e), ["charlie", "echo", "Alpha", "bravo", "delta"]);
+        let mut e = base;
+        sort_entries(&mut e, LibrarySort::PlayTime);
+        assert_eq!(names(&e), ["echo", "charlie", "bravo", "delta", "Alpha"]);
+    }
+
+    #[test]
+    fn play_time_reads_naturally() {
+        assert_eq!(play_time(0), None);
+        assert_eq!(play_time(45).as_deref(), Some("45 min"));
+        assert_eq!(play_time(120).as_deref(), Some("2 h"));
+        assert_eq!(play_time(725).as_deref(), Some("12 h 5 min"));
+    }
 
     #[test]
     fn override_buttons_map_both_ways() {

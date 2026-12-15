@@ -435,8 +435,13 @@ impl Shell {
             crate::steam_art::user_dirs(steam, crate::steam::active_user())
         });
         let shortcuts = crate::steam_art::shortcuts(&users);
+        let playtimes = crate::steam::playtimes(&users);
         let icons = Config::config_path().parent().map(|dir| dir.join("icons"));
         for entry in &mut self.entries {
+            entry.favorite = self.config.game(&entry.path).is_some_and(|g| g.favorite);
+            if let library::Source::Steam { appid } = entry.source {
+                entry.play_minutes = playtimes.get(&appid).copied().unwrap_or(0);
+            }
             entry.cover = resolve_cover(
                 entry,
                 &self.config,
@@ -451,6 +456,15 @@ impl Shell {
                     .and_then(|dir| crate::exe_icon::cached(&entry.path, dir));
             }
         }
+        library::sort_entries(&mut self.entries, self.config.library_sort);
+    }
+
+    /// Pin the game at `path` to the top of the library, or unpin it.
+    pub(super) fn toggle_favorite(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.config.edit_game(path, |g| g.favorite = !g.favorite);
+        self.save_config();
+        self.refresh_entries();
+        cx.notify();
     }
 
     /// Let the user pick a picture as the cover of the game at `path`.
@@ -1002,6 +1016,8 @@ mod tests {
             last_played: None,
             cover: None,
             icon: None,
+            favorite: false,
+            play_minutes: 0,
         };
         let users = vec![user.clone()];
         let shortcuts = vec![crate::steam_art::Shortcut {

@@ -626,6 +626,56 @@ fn parse_friends(content: &str, own: u32) -> Vec<(u32, String)> {
     found
 }
 
+/// Minutes played per Steam app, merged over the given `userdata/<account>` folders.
+pub fn playtimes(user_dirs: &[PathBuf]) -> std::collections::HashMap<u32, u64> {
+    let mut all = std::collections::HashMap::new();
+    for dir in user_dirs {
+        let Ok(bytes) = std::fs::read(dir.join("config").join("localconfig.vdf")) else {
+            continue;
+        };
+        for (appid, minutes) in parse_playtimes(&String::from_utf8_lossy(&bytes)) {
+            let best = all.entry(appid).or_insert(0);
+            *best = minutes.max(*best);
+        }
+    }
+    all
+}
+
+/// `Playtime` (minutes) of each app under `UserLocalConfigStore/Software/Valve/Steam/apps`.
+fn parse_playtimes(content: &str) -> Vec<(u32, u64)> {
+    const PATH: [&str; 5] = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"];
+    let mut stack: Vec<String> = Vec::new();
+    let mut pending = None;
+    let mut found = Vec::new();
+    for line in content.lines() {
+        match line.trim() {
+            "{" => stack.push(pending.take().unwrap_or_default()),
+            "}" => {
+                stack.pop();
+            }
+            _ => {
+                let tokens = extract_quoted_tokens(line);
+                if tokens.len() == 1 {
+                    pending = Some(tokens[0].clone());
+                }
+                if tokens.len() == 2
+                    && tokens[0].eq_ignore_ascii_case("Playtime")
+                    && stack.len() == PATH.len() + 1
+                    && stack
+                        .iter()
+                        .zip(PATH)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && let Ok(appid) = stack[PATH.len()].parse::<u32>()
+                    && let Ok(minutes) = tokens[1].parse::<u64>()
+                {
+                    found.push((appid, minutes));
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Portrait cover art (600x900) the Steam client cached for `appid`, if any. Older clients keep
 /// it as `librarycache/<appid>_library_600x900.jpg`, newer ones in a per-game folder that may
 /// have one more subfolder.
@@ -654,6 +704,47 @@ pub fn library_cover(steam_path: &Path, appid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_steam_playtime_only_from_the_apps_block() {
+        let text = r#"
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"Apps"
+				{
+					"10"
+					{
+						"LastPlayed"		"1700000000"
+						"Playtime"		"125"
+					}
+					"20"
+					{
+						"Playtime2wks"		"5"
+					}
+					"30"
+					{
+						"Playtime"		"x"
+					}
+				}
+				"other"
+				{
+					"40"
+					{
+						"Playtime"		"999"
+					}
+				}
+			}
+		}
+	}
+}"#;
+        assert_eq!(parse_playtimes(text), vec![(10, 125)]);
+    }
 
     #[test]
     fn bitrate_snapshot_uses_only_the_host_setting() {
