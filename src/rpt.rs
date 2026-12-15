@@ -1411,6 +1411,11 @@ pub fn run_host(
             return 2;
         }
     };
+    // Lives until this function returns: the host shows as playing the game, which Steam's chat
+    // needs before it offers Connect on a friend invite (see `presence`).
+    let _presence = crate::presence::Presence::start(appid)
+        .inspect_err(|e| log(&format!("rpt: warning: no in-game presence: {e:#}")))
+        .ok();
 
     if let Err(e) = host.apply_stream_settings(bitrate_mbps) {
         log(&format!("rpt: warning: could not apply host bitrate: {e}"));

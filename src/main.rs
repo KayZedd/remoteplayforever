@@ -9,6 +9,7 @@ mod i18n;
 mod installer;
 mod motion;
 mod overlay;
+mod presence;
 mod rpt;
 mod runner;
 mod session;
@@ -56,6 +57,10 @@ struct Cli {
 
     #[arg(long, hide = true)]
     motion_worker: Option<String>,
+
+    /// Internal: hold a Steam pipe for the app in `SteamAppId` until stdin closes
+    #[arg(long, hide = true)]
+    app_presence: bool,
 
     /// Internal: session host process for the given AppID
     #[arg(long, hide = true, value_name = "APPID")]
@@ -126,6 +131,9 @@ fn main() -> Result<()> {
         }
     };
 
+    if cli.app_presence {
+        return presence::helper();
+    }
     if let Some(address) = cli.motion_worker {
         return motion::worker(&address);
     }
