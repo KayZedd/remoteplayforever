@@ -447,6 +447,20 @@ pub fn scan_guests(payload: &[u8], live_group: u32, host_steam: u64) -> Vec<Gues
     found
 }
 
+/// The guest a stream-active callback (1100042) is about: `RemotePlayPlayer_t` at offset 0.
+/// Unlike [`scan_guests`], guest id 0 counts: a friend invited by account streams as
+/// `{steam, guest 0, group}` (seen on client 1794536281), and is addressed that way for input
+/// permissions. The scan cannot allow 0, because the invite-created callback carries the same
+/// triple before the friend has joined.
+pub fn streaming_guest(payload: &[u8], live_group: u32, host_steam: u64) -> Option<Guest> {
+    let steam = read_u64(payload, 0)?;
+    let guest_id = read_u32(payload, 8)?;
+    let group = read_u32(payload, 12)?;
+    let account = steam >> 32 == INDIVIDUAL_ACCOUNT_HIGH && steam as u32 != 0;
+    (live_group != 0 && account && steam != host_steam && group == live_group)
+        .then_some(Guest { steam, guest_id })
+}
+
 /// The setter calls that give a player the input permissions in `want`. All three are written
 /// every time: Steam has no getter this process can call (see [`IN_PROCESS_ONLY`]).
 pub fn input_changes(want: GuestInputs) -> [(&'static str, bool); 3] {
@@ -947,16 +961,23 @@ impl Host {
             self.guest_connected = true;
             emit(HostEvent::GuestConnected);
         }
-        self.discover_guests(payload);
+        let mut found = scan_guests(payload, self.group(), self.host_steam);
+        if id == CB_STREAM_ACTIVE
+            && let Some(guest) = streaming_guest(payload, self.group(), self.host_steam)
+            && !found.iter().any(|g| g.steam == guest.steam)
+        {
+            found.push(guest);
+        }
+        self.discover_guests(found);
         if CB_MEMBERSHIP.contains(&id) {
             let refresh = !self.overlay_refreshed;
             self.publish_group(refresh);
         }
     }
 
-    fn discover_guests(&mut self, payload: &[u8]) {
+    fn discover_guests(&mut self, guests: Vec<Guest>) {
         let mut changed = false;
-        for found in scan_guests(payload, self.group(), self.host_steam) {
+        for found in guests {
             match self.guests.iter_mut().find(|g| g.steam == found.steam) {
                 Some(g) if g.guest_id != found.guest_id => {
                     g.guest_id = found.guest_id;
@@ -1836,6 +1857,52 @@ mod tests {
         b.extend_from_slice(&guest.to_le_bytes());
         b.extend_from_slice(&group.to_le_bytes());
         b
+    }
+
+    /// Head of a real 1100042 (stream active) payload for a friend invited by account: steam id,
+    /// guest 0, group 0x11; the steam id here is made up.
+    fn stream_active_from_invited_friend(steam: u64) -> Vec<u8> {
+        let mut payload = player(steam, 0, 0x11);
+        payload.resize(44, 0);
+        payload[40..44].copy_from_slice(&[0x00, 0x00, 0x80, 0x3f]);
+        payload
+    }
+
+    #[test]
+    fn a_friend_invited_by_account_is_a_guest_once_streaming() {
+        let host = STEAM_ID_BASE + 111;
+        let friend = STEAM_ID_BASE + 222;
+        let payload = stream_active_from_invited_friend(friend);
+        // The scan skips guest id 0 (the invite-created callback carries the same triple) ...
+        assert!(scan_guests(&payload, 0x11, host).is_empty());
+        // ... the stream-active callback names the guest that is actually streaming.
+        assert_eq!(
+            streaming_guest(&payload, 0x11, host),
+            Some(Guest {
+                steam: friend,
+                guest_id: 0
+            })
+        );
+        // Input permissions then go to that identity.
+        assert_eq!(
+            input_targets(
+                1,
+                &[Guest {
+                    steam: friend,
+                    guest_id: 0
+                }]
+            ),
+            vec![(0, 1), (friend, 0)]
+        );
+        assert_eq!(streaming_guest(&payload, 0x12, host), None, "other group");
+        assert_eq!(streaming_guest(&payload, 0x11, friend), None, "the host");
+        assert_eq!(streaming_guest(&payload, 0, host), None, "no group");
+        assert_eq!(
+            streaming_guest(&player(0, 1, 0x11), 0x11, host),
+            None,
+            "link slot"
+        );
+        assert_eq!(streaming_guest(&payload[..15], 0x11, host), None);
     }
 
     #[test]
