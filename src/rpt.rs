@@ -164,7 +164,7 @@ pub fn descendants(processes: &[(u32, u32)], root: u32) -> Vec<u32> {
 }
 
 /// Every running process as `(pid, parent pid)`.
-fn process_list() -> Vec<(u32, u32)> {
+pub(crate) fn process_list() -> Vec<(u32, u32)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
