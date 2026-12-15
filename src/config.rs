@@ -13,6 +13,46 @@ pub struct RecentGame {
     pub last_played: String,
 }
 
+/// Picture quality the host sets for every guest, Steam's `EStreamQualityPreference`.
+/// Anything but `Automatic` locks the quality choice in the guests' Steam overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StreamQuality {
+    /// Each guest picks their own quality in Steam.
+    #[default]
+    Automatic,
+    Fast,
+    Balanced,
+    Beautiful,
+}
+
+impl StreamQuality {
+    pub const ALL: [StreamQuality; 4] = [
+        StreamQuality::Automatic,
+        StreamQuality::Fast,
+        StreamQuality::Balanced,
+        StreamQuality::Beautiful,
+    ];
+
+    /// The value `SetRemotePlayTogetherQualityOverride` takes (Steam UI's enum: -1, 1, 2, 3).
+    pub fn steam_value(self) -> i32 {
+        match self {
+            StreamQuality::Automatic => -1,
+            StreamQuality::Fast => 1,
+            StreamQuality::Balanced => 2,
+            StreamQuality::Beautiful => 3,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StreamQuality::Automatic => crate::i18n::tr("Guest picks", "Wybiera gość"),
+            StreamQuality::Fast => crate::i18n::tr("Fast", "Szybka"),
+            StreamQuality::Balanced => crate::i18n::tr("Balanced", "Zrównoważona"),
+            StreamQuality::Beautiful => crate::i18n::tr("Beautiful", "Piękna"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum GuestControllerMode {
     /// Decide per game (see `compat::detect_controller_support`)
@@ -112,6 +152,7 @@ pub struct Config {
     pub guest_mouse: bool,
     /// Remote Play Together host override. Zero leaves Steam's bitrate setting alone.
     pub stream_bitrate_mbps: u32,
+    pub stream_quality: StreamQuality,
     pub forward_motion: bool,
     pub motion_ip: String,
     pub motion_port: u16,
@@ -144,6 +185,7 @@ impl Default for Config {
             guest_keyboard: true,
             guest_mouse: true,
             stream_bitrate_mbps: 0,
+            stream_quality: StreamQuality::Automatic,
             forward_motion: false,
             motion_ip: "127.0.0.1".into(),
             motion_port: 26760,
@@ -408,6 +450,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stream_quality_maps_to_steams_quality_values_and_round_trips() {
+        let values: Vec<i32> = StreamQuality::ALL.iter().map(|q| q.steam_value()).collect();
+        assert_eq!(values, vec![-1, 1, 2, 3]);
+        for quality in StreamQuality::ALL {
+            let cfg = Config {
+                stream_quality: quality,
+                ..Config::default()
+            };
+            let back: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(back.stream_quality, quality);
+        }
+    }
+
+    #[test]
     fn format_utc_known_dates() {
         assert_eq!(format_utc(0), "1970-01-01 00:00");
         assert_eq!(format_utc(951_782_400), "2000-02-29 00:00");
@@ -510,6 +566,11 @@ mod tests {
         assert!(Config::stream_bitrate_kbps(251).is_err());
         assert!(Config::stream_bitrate_kbps(u32::MAX).is_err());
         let cfg: Config = serde_json::from_str(r#"{"stream_bitrate_mbps":25}"#).unwrap();
+        assert_eq!(
+            cfg.stream_quality,
+            StreamQuality::Automatic,
+            "older configs"
+        );
         let saved = serde_json::to_string(&cfg).unwrap();
         assert_eq!(
             serde_json::from_str::<Config>(&saved)

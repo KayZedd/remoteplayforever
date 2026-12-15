@@ -1,5 +1,6 @@
 //! The "Copy diagnostic report" text: versions, Steam state, the settings that change a
-//! session, the last vtable scan and the end of `launch.log`, with personal bits masked.
+//! session, the last vtable scan, the end of Steam's `streaming_log.txt` and the end of
+//! `launch.log`, with personal bits masked.
 
 use std::path::Path;
 
@@ -7,6 +8,8 @@ use crate::config::Config;
 
 /// Lines of `launch.log` the report ends with.
 const LOG_TAIL_LINES: usize = 120;
+/// Lines of Steam's own streaming log the report carries.
+const STREAM_LOG_TAIL_LINES: usize = 60;
 /// The log line naming the Remote Play methods the last session host found.
 const SCAN_MARKER: &str = "rpt: Remote Play methods in this Steam build:";
 
@@ -17,6 +20,12 @@ pub struct Facts {
     pub steam_version: Option<String>,
     pub steam_running: bool,
     pub steam_games: usize,
+    /// Whether `bin\x86launcher.exe` is there: Steam's overlay starts 32-bit games through
+    /// it, so without it a 32-bit game gets no overlay and window-only streaming cannot work.
+    /// `None` when Steam was not found.
+    pub x86_helper: Option<bool>,
+    /// Steam's `logs\streaming_log.txt`, empty when there is none.
+    pub stream_log: String,
 }
 
 /// The whole report as one block of text for an issue.
@@ -32,6 +41,14 @@ pub fn report(facts: &Facts, config: &Config, log: &str, profile: Option<&str>) 
         facts.steam_version.as_deref().unwrap_or("unknown"),
     );
     line("Steam running", yes_no(facts.steam_running));
+    line(
+        "Steam 32-bit overlay helper",
+        match facts.x86_helper {
+            Some(true) => "present",
+            Some(false) => "missing (32-bit games get no overlay)",
+            None => "unknown",
+        },
+    );
     line("Installed Steam games", &facts.steam_games.to_string());
     line(
         "Guests",
@@ -49,6 +66,8 @@ pub fn report(facts: &Facts, config: &Config, log: &str, profile: Option<&str>) 
             n => format!("{n} Mbps"),
         },
     );
+    line("Picture quality", &format!("{:?}", config.stream_quality));
+    line("Window-only stream", yes_no(config.window_stream));
     line("Motion forwarding", yes_no(config.forward_motion));
     line("Games with own settings", &config.games.len().to_string());
 
@@ -61,6 +80,18 @@ pub fn report(facts: &Facts, config: &Config, log: &str, profile: Option<&str>) 
         Some(ix) => out.push_str(&format!("{}\n", lines[ix])),
         None => out.push_str("none logged yet\n"),
     }
+    let stream: Vec<&str> = facts.stream_log.lines().collect();
+    let stream_tail = &stream[stream.len().saturating_sub(STREAM_LOG_TAIL_LINES)..];
+    if !stream_tail.is_empty() {
+        out.push_str(&format!(
+            "\n--- Steam streaming_log.txt, last {} lines ---\n",
+            stream_tail.len()
+        ));
+        for l in stream_tail {
+            out.push_str(&mask_network(l));
+            out.push('\n');
+        }
+    }
     out.push_str(&format!(
         "\n--- launch.log, last {} lines ---\n",
         lines.len() - tail_start
@@ -70,6 +101,43 @@ pub fn report(facts: &Facts, config: &Config, log: &str, profile: Option<&str>) 
         out.push('\n');
     }
     redact(&out, profile)
+}
+
+/// Mask what Steam's streaming log says about who is on the other end: IPv4 addresses (guests'
+/// public ones among them) and SteamID3s such as `[U:1:12345]`.
+pub fn mask_network(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit() || c == '[') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        if let Some(id3) = rest
+            .strip_prefix("[U:1:")
+            .and_then(|r| r.find(']').map(|end| &r[..end]))
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            out.push_str("<steamid>");
+            rest = &rest["[U:1:".len() + id3.len() + 1..];
+            continue;
+        }
+        // A run of digits and dots, taken whole like the SteamID64 scan in `redact`.
+        let run = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let token = &rest[..run.max(1)];
+        let groups: Vec<&str> = token.trim_end_matches('.').split('.').collect();
+        let ipv4 = groups.len() == 4
+            && groups
+                .iter()
+                .all(|g| (1..=3).contains(&g.len()) && g.parse::<u8>().is_ok());
+        out.push_str(if ipv4 { "<ip>" } else { token });
+        if ipv4 && token.ends_with('.') {
+            out.push('.');
+        }
+        rest = &rest[token.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Link schemes masked whole: invite links come as `https://s.team/...`, but Steam may hand
@@ -184,6 +252,12 @@ fn windows_version() -> String {
         .join(" ")
 }
 
+fn read_lossy(path: &Path) -> String {
+    std::fs::read(path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
+}
+
 /// Gather everything and build the report.
 pub fn collect(config: &Config, steam_path: Option<&Path>, steam_games: usize) -> String {
     let steam_version = steam_path.and_then(installed_client_version);
@@ -193,10 +267,12 @@ pub fn collect(config: &Config, steam_path: Option<&Path>, steam_games: usize) -
         steam_version,
         steam_running: crate::steam::active_user() != 0,
         steam_games,
+        x86_helper: steam_path.map(|p| p.join("bin").join("x86launcher.exe").is_file()),
+        stream_log: steam_path
+            .map(|p| read_lossy(&p.join("logs").join("streaming_log.txt")))
+            .unwrap_or_default(),
     };
-    let log = std::fs::read(crate::runner::get_log_path())
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
+    let log = read_lossy(&crate::runner::get_log_path());
     let profile = std::env::var("USERPROFILE").ok();
     report(&facts, config, &log, profile.as_deref())
 }
@@ -278,6 +354,8 @@ mod tests {
             steam_version: Some("1734567890".into()),
             steam_running: true,
             steam_games: 12,
+            x86_helper: Some(false),
+            stream_log: String::new(),
         };
         let mut log = format!("[1] {SCAN_MARKER} 3:BCreateRemotePlayGroup\n");
         for i in 0..LOG_TAIL_LINES {
@@ -305,5 +383,50 @@ mod tests {
         assert!(short.contains("--- launch.log, last 1 lines ---"));
         let empty = report(&facts, &Config::default(), "", None);
         assert!(empty.contains("Last vtable scan: none logged yet\n"));
+        assert!(empty.contains("Steam 32-bit overlay helper: missing"));
+        assert!(
+            !empty.contains("streaming_log.txt"),
+            "no Steam log, no section"
+        );
+    }
+
+    #[test]
+    fn addresses_and_steamid3s_in_steams_log_are_masked_but_versions_are_not() {
+        assert_eq!(
+            mask_network("client 83.21.4.200:27031 [U:1:40000001] joined."),
+            "client <ip>:27031 <steamid> joined."
+        );
+        assert_eq!(mask_network("ends at 10.0.0.1."), "ends at <ip>.");
+        assert_eq!(
+            mask_network("build 1.2.3.4.5 v2.0 999.1.1.1 [U:1:] [x]"),
+            "build 1.2.3.4.5 v2.0 999.1.1.1 [U:1:] [x]"
+        );
+    }
+
+    #[test]
+    fn the_end_of_steams_streaming_log_comes_before_ours_and_is_masked() {
+        let mut stream_log = String::from("old line\n");
+        for i in 0..STREAM_LOG_TAIL_LINES - 1 {
+            stream_log.push_str(&format!("stream {i}\n"));
+        }
+        stream_log.push_str("Remote client 76561198000000001 at 192.168.1.20 connected\n");
+        let facts = Facts {
+            windows: "Windows 11".into(),
+            steam_path: None,
+            steam_version: None,
+            steam_running: false,
+            steam_games: 0,
+            x86_helper: None,
+            stream_log,
+        };
+        let out = report(&facts, &Config::default(), "ours\n", None);
+        let section = format!(
+            "--- Steam streaming_log.txt, last {STREAM_LOG_TAIL_LINES} lines ---\nstream 0\n"
+        );
+        assert!(out.contains(&section));
+        assert!(!out.contains("old line"));
+        assert!(out.contains("Remote client <steamid> at <ip> connected\n\n--- launch.log"));
+        assert!(out.ends_with("ours\n"));
+        assert!(out.contains("Steam 32-bit overlay helper: unknown\n"));
     }
 }

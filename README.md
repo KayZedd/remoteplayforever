@@ -53,7 +53,7 @@ You can also drag the game's `.exe` onto the window, or press Enter in the path 
 
 Language (follows Windows on first start), default guest permissions, clipboard behaviour and the update check are on the **Settings** page. The window follows the Windows light or dark mode. The update check is one anonymous request to github.com on start and can be switched off.
 
-Under **Settings > Streaming**, set the host bitrate per guest. The default **0** keeps Steam's current setting. RPF applies a positive limit before invites and restores the previous saved Steam value at session end. If the helper is interrupted, RPF retries restoration the next time you host. Each guest sets their codec preference on their own device under **Steam > Settings > Remote Play > Advanced Client Options**.
+Under **Settings > Streaming**, set the host bitrate per guest. The default **0** keeps Steam's current setting. RPF applies a positive limit before invites and restores the previous saved Steam value at session end. If the helper is interrupted, RPF retries restoration the next time you host. **Picture quality for guests** (Guest picks / Fast / Balanced / Beautiful) fixes Steam's quality preset for everyone during the session; anything but **Guest picks** locks the choice in the guests' overlay. Each guest sets their codec preference on their own device under **Steam > Settings > Remote Play > Advanced Client Options**.
 
 <details>
 <summary><b>More screenshots</b></summary>
@@ -79,7 +79,7 @@ Under **Settings > Streaming**, set the host bitrate per guest. The default **0*
 
 **Steam Deck / Linux / macOS host?** No. The host must be Windows x64. Guests can use any platform.
 
-**Something broke after a Steam update.** [Open an issue](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) and paste the text from **Settings > Data > Copy diagnostic report**: app, Windows and Steam client versions, the Remote Play methods the last session found and the end of `%LOCALAPPDATA%\RemotePlayForever\launch.log`, with your profile folder, SteamIDs and invite links masked.
+**Something broke after a Steam update.** [Open an issue](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) and paste the text from **Settings > Data > Copy diagnostic report**: app, Windows and Steam client versions, the Remote Play methods the last session found, whether Steam's 32-bit overlay helper is installed, the end of Steam's `logs\streaming_log.txt` and the end of `%LOCALAPPDATA%\RemotePlayForever\launch.log`, with your profile folder, SteamIDs, IP addresses and invite links masked.
 
 ## How it works
 

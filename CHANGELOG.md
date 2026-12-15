@@ -15,7 +15,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Refresh button in the library: reads installed Steam games, covers, play time and friends again without a restart.
 - Keyboard and gamepad navigation of the library: arrows / D-pad / left stick, Enter or A to launch, Esc or B to go back, Ctrl+F for search, F5 to refresh. XInput pads are read only while the window is in front, no session runs and no text field has focus.
 - Tray icon during a session: hide the window to the notification area (by hand or when a game starts) and bring it back with a click; global hotkey Ctrl+Alt+I copies a link for one more guest, even from inside the game.
-- **Copy diagnostic report** in Settings > Data: versions, Steam state, the last vtable scan and the end of `launch.log` for a bug report, with the profile folder, SteamIDs and links masked; the friend list never goes to the log.
+- **Copy diagnostic report** in Settings > Data: versions, Steam state, whether Steam's 32-bit overlay helper (`bin\x86launcher.exe`) is installed, the last vtable scan, the end of Steam's `logs\streaming_log.txt` and the end of `launch.log` for a bug report, with the profile folder, SteamIDs, IP addresses and links masked; the friend list never goes to the log.
+- **Picture quality for guests** in Settings > Streaming: Guest picks (default), Fast, Balanced or Beautiful, set through Steam's host quality override for the session and reset to Guest picks at the end.
+- A window-only session checks that Steam tied the game's process to the group. If Steam has not picked up the game window within 45 seconds, guests get the desktop instead of a placeholder, and the session dock says so.
+- A warning in the session dock and console when Remote Play is turned off in Steam's settings or by system policy.
 - Session history: the game panel lists recent sessions (when, how long, who joined) and **Play again with ...** relaunches and invites the same friends once the session is live. Session time counts as play time for non-Steam games; Settings > Data can clear the history.
 - Application icon (window, taskbar, installer) and Windows version information embedded in the exe.
 - Drag a game's `.exe` onto the window to select it; Enter in the path field launches.
@@ -35,6 +38,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The installer-free release asset is now named `remoteplayforever-X.Y.Z-portable.exe` (was `-x64.exe`) and is described in the release notes and README.
 
 ### Fixed
+- Guest input permissions are read back from Steam before the heartbeat writes them, so only the ones Steam has different are written.
 - A window-only session could still share the whole desktop when an earlier session ended without turning desktop sharing back off: Steam keeps that switch for the whole client, so every session now sets it at start.
 - A game launched again under a path with different letter case (`C:\Games\a.exe` vs `c:\games\A.EXE`) replaces its recent entry instead of adding a second one, and removing it from the list removes every case variant.
 

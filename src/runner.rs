@@ -480,9 +480,15 @@ fn run_launch(
         return Ok(());
     }
 
+    // A window-only session hands the host the launcher, to check Steam captures the game.
+    let launcher = match &game {
+        Game::Child { child, .. } if !host.desktop_stream => Some(child.id()),
+        _ => None,
+    };
     let mut session = Session::start(
         plan.session_appid(),
         host.desktop_stream,
+        launcher,
         host.inputs,
         host.bitrate_mbps,
     )?;

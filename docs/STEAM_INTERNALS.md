@@ -46,8 +46,38 @@ The stream manager accepts 64-bit shortcut ids (`CGameID` type 2) as valid. The 
 | `SetStreamingDesktopToRemotePlayTogetherEnabled` | bool |
 | `SetRemotePlayTogetherBitrateOverride` | `u32` |
 | `DisbandRemotePlayTogetherGroup`, `ShowRemotePlayTogetherUI` | `u32` |
+| `SetRemotePlayTogetherQualityOverride` | `u32` (see below) |
+| `GetRemotePlayTogetherGroupIDForOverlayPID` | `u32` PID → `u32` group id, 0 when none |
+| `GetPerUserInputSettings` | `const RemotePlayPlayer_t*`, out pointer → bool |
+| `BIsStreamingEnabled`, `BIsStreamingDisabledBySystemPolicy` | none → bool |
 
 Every name `rpt.rs` looks up exists in this build.
+
+## Checking that Steam picked up the game
+
+`GetRemotePlayTogetherGroupIDForOverlayPID(pid)` looks the PID up among the processes the overlay has reported. It takes the process's game id and returns the id of a live Remote Play Together group for that game, or 0. The session host asks this for every process below the overlay launcher, launcher excluded (it carries the overlay under 480 too). A match means Steam can capture the game window. With no match after `rpt::WINDOW_BIND_TIMEOUT`, the host turns the desktop flag on so guests are not left looking at the placeholder.
+
+## 32-bit games
+
+The overlay hooks `CreateProcessW/A` in the process it is loaded into. A child of the same bitness gets the overlay injected directly. For a 32-bit child of a 64-bit process ("Using %d-bit injection helper") it runs `bin\x86launcher.exe` from the folder `GameOverlayRenderer64.dll` was loaded from. `overlay.rs` loads the DLL from the Steam root, so `<Steam>\bin\x86launcher.exe` is the helper used; the diagnostic report says whether it is there.
+
+The overlay skips children whose command line contains any of these (case ignored): `virtualmidisynth.exe`, `awesomium_process.exe`, `gameguard.des`, `gamemon.des`, `vconsole2.exe`, `steamerrorreporter.exe`, `processcapturer.exe`, `coherentui_host.exe`, the SteamVR processes (`vrcompositor.exe`, `vrserver.exe`, `vrmonitor.exe`, `vrdashboard.exe`, `vrstartup.exe`), `steamwebhelper.exe`, `spoolsv.exe`, `devenv.exe`, `photoshop.exe`, `notepad.exe`, `cefsharp.browsersubprocess.exe`, `lpp_broker.exe`, `nvngx_update.exe`, `CCVideoPlayer.exe`, `UnityCrashHandler64.exe`. It also skips them when a debugger is attached. Do not test window-only streaming with Notepad: it never gets the overlay. The environment variable `SteamNoOverlayUIDrawing` turns off the overlay's UI process.
+
+## Remote Play switched off
+
+`BIsStreamingEnabled` reports Steam's **Enable Remote Play** setting and `BIsStreamingDisabledBySystemPolicy` a policy block. Both guard pairing with remote devices; creating a Remote Play Together group does not read them. So the session host only warns when either is set, and never changes the setting itself (`SetStreamingEnabled` would rewrite the user's Steam setting).
+
+## Quality override
+
+`SetRemotePlayTogetherQualityOverride(u32)` and `SetRemotePlayTogetherBitrateOverride(u32)` log and pass the value to `SteamUI` as an internal event; the client keeps no copy and has no getter. The Steam UI stores it as the host's quality override. A value other than Automatic hides the quality choice in the guest's overlay. The values are the UI's `EStreamQualityPreference`: Automatic `-1`, Fast `1`, Balanced `2`, Beautiful `3`. The host sets the configured one when the group is live and Automatic at teardown.
+
+## Guest input permissions
+
+`GetPerUserInputSettings(player, out)` writes three bytes: keyboard, mouse, controller, in that order, the same fields the three `SetPerUser...InputEnabled` calls write. For the host itself it reports all three as on, and a flag on the player's group entry forces keyboard and mouse to on in the answer. It returns false when the player is not in a group.
+
+## Streaming log
+
+`SteamUI` writes the stream's log to `<Steam>\logs\streaming_log.txt` and keeps the one before as `streaming_log.previous.txt`. Steam can also save per-session traces (`StreamVideoTrace.txt`, `StreamAudioTrace.txt`, a screenshot) under `<Steam>\streaming\`; the report does not read them. The diagnostic report carries the end of `streaming_log.txt` with IPv4 addresses and SteamIDs masked.
 
 ## Client version
 

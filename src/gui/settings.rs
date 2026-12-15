@@ -1,7 +1,7 @@
 //! The settings page and the parsing of its number fields.
 
 use super::{Shell, mono, muted_text};
-use crate::config::Config;
+use crate::config::{Config, StreamQuality};
 use crate::i18n::{Language, tr};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup};
@@ -150,6 +150,23 @@ impl Shell {
         let config = &self.config;
         let language = config.language;
 
+        let quality = config.stream_quality;
+        let qualities = ButtonGroup::new("stream-quality")
+            .outline()
+            .small()
+            .children(StreamQuality::ALL.iter().enumerate().map(|(ix, q)| {
+                Button::new(("stream-quality", ix))
+                    .label(q.label())
+                    .selected(*q == quality)
+            }))
+            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
+                if let Some(ix) = picked.first() {
+                    this.config.stream_quality = StreamQuality::ALL[*ix];
+                    this.save_config();
+                    cx.notify();
+                }
+            }));
+
         let languages = ButtonGroup::new("language")
             .outline()
             .small()
@@ -197,6 +214,15 @@ impl Shell {
             ))
             .child(
                 section(tr("Streaming", "Strumieniowanie"), cx)
+                    .child(row(
+                        tr("Picture quality for guests", "Jakość obrazu dla gości"),
+                        Some(tr(
+                            "Applies during the session. A fixed quality locks the choice in the guests' Steam overlay.",
+                            "Obowiązuje podczas sesji. Stała jakość blokuje wybór w nakładce Steam gości.",
+                        )),
+                        qualities,
+                        cx,
+                    ))
                     .child(row(
                         tr("Host bitrate per guest", "Bitrate hosta na gościa"),
                         Some(tr(

@@ -80,6 +80,101 @@ pub fn desktop_flag_plan(desktop_stream: bool) -> (bool, Option<bool>) {
     (desktop_stream, desktop_stream.then_some(false))
 }
 
+/// What to tell the host when Remote Play is off in Steam, from `BIsStreamingEnabled` (the
+/// "Enable Remote Play" setting) and `BIsStreamingDisabledBySystemPolicy`. Steam's client does
+/// not check either when it makes a Remote Play Together group, so the session still starts;
+/// the stream to guests is what may not come.
+pub fn remote_play_off_warning(enabled: bool, disabled_by_policy: bool) -> Option<&'static str> {
+    if disabled_by_policy {
+        Some(tr(
+            "Remote Play is turned off by a system policy on this PC. Guests may not be able to join; ask whoever manages this PC.",
+            "Remote Play jest wyłączony przez zasady systemu na tym komputerze. Goście mogą nie móc dołączyć; zapytaj osobę, która zarządza tym komputerem.",
+        ))
+    } else if !enabled {
+        Some(tr(
+            "Remote Play is turned off in Steam. If guests cannot join, turn on Steam > Settings > Remote Play > Enable Remote Play.",
+            "Remote Play jest wyłączony w Steam. Jeśli goście nie mogą dołączyć, włącz Steam > Ustawienia > Remote Play > Włącz Remote Play.",
+        ))
+    } else {
+        None
+    }
+}
+
+/// How long a window-only session waits for Steam to tie the game to the group before it
+/// shares the desktop instead. Long enough for a game's loading screen to open its window.
+pub const WINDOW_BIND_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Where a window-only session stands with Steam's game capture.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WindowBind {
+    /// Steam ties a process of the game to the group: guests get the game window.
+    Bound,
+    /// Not yet; ask again later.
+    Waiting,
+    /// Steam never picked the game up: share the desktop so guests see something.
+    FallBack,
+}
+
+pub fn window_bind(bound: bool, waited: Duration) -> WindowBind {
+    if bound {
+        WindowBind::Bound
+    } else if waited >= WINDOW_BIND_TIMEOUT {
+        WindowBind::FallBack
+    } else {
+        WindowBind::Waiting
+    }
+}
+
+/// Processes started under `root`, at any depth, from `(pid, parent pid)` pairs. The root itself
+/// is left out: it is the overlay launcher, which carries the overlay under the same game id
+/// but has no window to capture.
+pub fn descendants(processes: &[(u32, u32)], root: u32) -> Vec<u32> {
+    let mut found = vec![root];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        for &(pid, ppid) in processes {
+            if ppid == parent && pid != parent && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+        next += 1;
+    }
+    found.remove(0);
+    found
+}
+
+/// Every running process as `(pid, parent pid)`.
+fn process_list() -> Vec<(u32, u32)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut list = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return list;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snapshot, &mut entry);
+        while ok != 0 {
+            list.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            ok = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    list
+}
+
+/// A window-only session waiting for Steam to capture the game launched under `launcher`.
+struct WindowWatch {
+    launcher: u32,
+    since: Instant,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guest {
     pub steam: u64,
@@ -219,6 +314,27 @@ pub fn scan_guests(payload: &[u8], live_group: u32, host_steam: u64) -> Vec<Gues
     found
 }
 
+/// Steam's per-player input setters, in the byte order `GetPerUserInputSettings` reports.
+const INPUT_SETTERS: [&str; 3] = [
+    "SetPerUserKeyboardInputEnabled",
+    "SetPerUserMouseInputEnabled",
+    "SetPerUserControllerInputEnabled",
+];
+
+/// The setter calls that bring a player's input permissions from `actual` (what Steam reports,
+/// `None` when it cannot say) to `want`. The heartbeat reapplies `want` every few seconds, so
+/// reading first keeps it from writing anything while Steam already agrees.
+pub fn input_changes(actual: Option<[bool; 3]>, want: GuestInputs) -> Vec<(&'static str, bool)> {
+    let want = [want.keyboard, want.mouse, want.controller];
+    INPUT_SETTERS
+        .iter()
+        .zip(want)
+        .enumerate()
+        .filter(|(ix, _)| actual.is_none_or(|actual| actual[*ix] != want[*ix]))
+        .map(|(_, (name, on))| (*name, on))
+        .collect()
+}
+
 /// Player identities `(steam id, guest id)` that input permissions are written to. A link slot
 /// is addressed with steam id 0 until someone with a Steam account claims it; from then on only
 /// by that account. Writing both identities makes Steam treat one guest as two players, and
@@ -256,6 +372,7 @@ struct Host {
     overlay_refreshed: bool,
     bitrate_override: Option<BitrateOverride>,
     friends: Option<SteamFriends>,
+    window_watch: Option<WindowWatch>,
     /// The friend list last sent to the window.
     sent_friends: Option<Vec<crate::session::FriendState>>,
 }
@@ -484,6 +601,7 @@ impl Host {
                 overlay_refreshed: false,
                 bitrate_override: None,
                 friends: SteamFriends::open(client, user, pipe),
+                window_watch: None,
                 sent_friends: None,
             })
         }
@@ -737,17 +855,24 @@ impl Host {
             group_id: group,
             ..Default::default()
         };
-        for (name, on) in [
-            ("SetPerUserKeyboardInputEnabled", self.want.keyboard),
-            ("SetPerUserMouseInputEnabled", self.want.mouse),
-            ("SetPerUserControllerInputEnabled", self.want.controller),
-        ] {
+        for (name, on) in input_changes(self.input_settings(&player), self.want) {
             if let Some(f) = self.method(name) {
                 let f: unsafe extern "C" fn(*mut c_void, *const RemotePlayPlayer, u8) =
                     unsafe { std::mem::transmute(f) };
                 unsafe { f(self.rcm, &player, u8::from(on)) }
             }
         }
+    }
+
+    /// What Steam has for this player as `[keyboard, mouse, controller]`, if it can say.
+    fn input_settings(&self, player: &RemotePlayPlayer) -> Option<[bool; 3]> {
+        let f = self.method("GetPerUserInputSettings")?;
+        let f: unsafe extern "C" fn(*mut c_void, *const RemotePlayPlayer, *mut u8) -> u8 =
+            unsafe { std::mem::transmute(f) };
+        // Steam writes three bytes; the call serializes eight.
+        let mut out = [0u8; 8];
+        (unsafe { f(self.rcm, player, out.as_mut_ptr()) } != 0)
+            .then(|| [out[0] != 0, out[1] != 0, out[2] != 0])
     }
 
     /// Same effect as the keyboard/mouse/controller icons in the overlay. Re-applied on a
@@ -880,6 +1005,73 @@ impl Host {
 
     /// Disable guest input and disband the group so guests stop streaming. Exiting alone would
     /// leave Steam's stream alive.
+    /// For a window-only session: has Steam tied the game to our group yet? Steam matches the
+    /// game id the overlay registered for a process against the group's, so a bound process is
+    /// one whose window Steam captures for guests. Shares the desktop when it never happens.
+    fn check_window_bind(&mut self) {
+        let Some(watch) = &self.window_watch else {
+            return;
+        };
+        let group = self.group();
+        let bound = (group != 0)
+            .then(|| {
+                descendants(&process_list(), watch.launcher)
+                    .into_iter()
+                    .find(|&pid| {
+                        self.call_u32_u32("GetRemotePlayTogetherGroupIDForOverlayPID", pid) == group
+                    })
+            })
+            .flatten();
+        match window_bind(bound.is_some(), watch.since.elapsed()) {
+            WindowBind::Waiting => {}
+            WindowBind::Bound => {
+                log(&format!(
+                    "rpt: Steam ties game process {} to group {group}: guests get the game window",
+                    bound.unwrap_or_default()
+                ));
+                self.window_watch = None;
+            }
+            WindowBind::FallBack => {
+                log(&format!(
+                    "rpt: no process under launcher {} is tied to group {group} after {} s: sharing the desktop",
+                    watch.launcher,
+                    WINDOW_BIND_TIMEOUT.as_secs()
+                ));
+                self.window_watch = None;
+                self.desktop_stream = true;
+                self.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", true);
+                emit(HostEvent::Warning(
+                    tr(
+                        "Steam did not pick up the game window, so guests now see the whole desktop.",
+                        "Steam nie przechwycił okna gry, więc goście widzą teraz cały pulpit.",
+                    )
+                    .into(),
+                ));
+            }
+        }
+    }
+
+    /// Steam keeps the host's quality override in its UI process until it is changed again or
+    /// Steam restarts, and has no call to read it back. Only this override path sets it, so a
+    /// session states it at start (clearing a crashed session's) and puts Automatic back at the end.
+    fn set_quality(&self, quality: crate::config::StreamQuality) {
+        if !self
+            .names
+            .contains_key("SetRemotePlayTogetherQualityOverride")
+        {
+            log("rpt: SetRemotePlayTogetherQualityOverride not found in this Steam build");
+            return;
+        }
+        self.call_void_u32(
+            "SetRemotePlayTogetherQualityOverride",
+            quality.steam_value() as u32,
+        );
+        log(&format!(
+            "rpt: quality override {quality:?} ({})",
+            quality.steam_value()
+        ));
+    }
+
     fn teardown(&mut self) {
         self.want = GuestInputs {
             keyboard: false,
@@ -900,6 +1092,7 @@ impl Host {
         if let (_, Some(at_end)) = desktop_flag_plan(self.desktop_stream) {
             self.call_void_bool("SetStreamingDesktopToRemotePlayTogetherEnabled", at_end);
         }
+        self.set_quality(crate::config::StreamQuality::Automatic);
         self.pump(Duration::from_millis(300));
         self.bitrate_override.take();
     }
@@ -957,6 +1150,7 @@ impl Host {
             }
 
             if last_publish.elapsed() > Duration::from_secs(2) {
+                self.check_window_bind();
                 self.publish_group(false);
                 if self.guest_connected {
                     self.apply_inputs();
@@ -991,9 +1185,11 @@ unsafe fn module_image(base: usize) -> Option<&'static [u8]> {
 }
 
 /// Entry point of `--host-session`. Returns the process exit code.
+/// `launcher` is the overlay launcher's PID for a window-only session of a non-Steam game.
 pub fn run_host(
     appid: u32,
     desktop_stream: bool,
+    launcher: Option<u32>,
     inputs: GuestInputs,
     bitrate_mbps: u32,
     config: &crate::config::Config,
@@ -1035,6 +1231,15 @@ pub fn run_host(
         let _ = tx.send(HostCommand::Stop);
     });
 
+    let enabled = host.call_u32("BIsStreamingEnabled") & 0xff != 0;
+    let disabled_by_policy = host.call_u32("BIsStreamingDisabledBySystemPolicy") & 0xff != 0;
+    log(&format!(
+        "rpt: Remote Play enabled={enabled} disabled_by_policy={disabled_by_policy}"
+    ));
+    if let Some(warning) = remote_play_off_warning(enabled, disabled_by_policy) {
+        emit(HostEvent::Warning(warning.into()));
+    }
+
     // State the flag either way: Steam keeps it for the whole client, so a crashed session would
     // otherwise leave the desktop shared in a later window-only one.
     let (at_start, _) = desktop_flag_plan(desktop_stream);
@@ -1055,6 +1260,13 @@ pub fn run_host(
         }
     };
     log(&format!("rpt: group {group} live"));
+    host.set_quality(config.stream_quality);
+    if let (false, Some(launcher)) = (desktop_stream, launcher) {
+        host.window_watch = Some(WindowWatch {
+            launcher,
+            since: Instant::now(),
+        });
+    }
 
     status(tr(
         "Creating the invite link...",
@@ -1076,6 +1288,79 @@ pub fn run_host(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_input_permissions_that_differ_from_steams_are_written() {
+        let want = GuestInputs {
+            keyboard: true,
+            mouse: false,
+            controller: true,
+        };
+        assert_eq!(
+            input_changes(None, want),
+            vec![
+                ("SetPerUserKeyboardInputEnabled", true),
+                ("SetPerUserMouseInputEnabled", false),
+                ("SetPerUserControllerInputEnabled", true),
+            ],
+            "unknown state: write everything"
+        );
+        assert!(input_changes(Some([true, false, true]), want).is_empty());
+        assert_eq!(
+            input_changes(Some([true, true, false]), want),
+            vec![
+                ("SetPerUserMouseInputEnabled", false),
+                ("SetPerUserControllerInputEnabled", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn remote_play_turned_off_in_steam_or_by_policy_is_reported_and_policy_wins() {
+        assert_eq!(remote_play_off_warning(true, false), None);
+        let off = remote_play_off_warning(false, false).unwrap();
+        assert!(off.contains("Enable Remote Play") || off.contains("Włącz Remote Play"));
+        let policy = remote_play_off_warning(false, true).unwrap();
+        assert!(policy.contains("policy") || policy.contains("zasady"));
+        assert_eq!(remote_play_off_warning(true, true), Some(policy));
+    }
+
+    #[test]
+    fn a_window_only_session_falls_back_to_the_desktop_only_when_steam_never_binds_the_game() {
+        assert_eq!(window_bind(false, Duration::ZERO), WindowBind::Waiting);
+        assert_eq!(
+            window_bind(false, WINDOW_BIND_TIMEOUT - Duration::from_millis(1)),
+            WindowBind::Waiting
+        );
+        assert_eq!(
+            window_bind(false, WINDOW_BIND_TIMEOUT),
+            WindowBind::FallBack
+        );
+        assert_eq!(
+            window_bind(true, WINDOW_BIND_TIMEOUT * 2),
+            WindowBind::Bound
+        );
+    }
+
+    #[test]
+    fn the_game_is_looked_for_under_the_launcher_at_any_depth_but_not_in_the_launcher() {
+        // 10 launcher -> 11 game launcher -> 12 game; 20 unrelated; 13 child of the game.
+        let list = [
+            (1, 0),
+            (10, 1),
+            (11, 10),
+            (12, 11),
+            (13, 12),
+            (20, 1),
+            (21, 20),
+        ];
+        let mut found = descendants(&list, 10);
+        found.sort();
+        assert_eq!(found, vec![11, 12, 13]);
+        assert!(descendants(&list, 99).is_empty());
+        // A process listed as its own parent (pid 0 on Windows) does not loop.
+        assert_eq!(descendants(&[(0, 0), (4, 0)], 0), vec![4]);
+    }
 
     #[test]
     fn a_window_only_session_turns_the_desktop_stream_off_at_start() {

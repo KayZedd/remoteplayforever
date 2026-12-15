@@ -51,7 +51,7 @@ Panel sesji pokazuje link, przycisk **Kolejny gość** (jeden link to jedna osob
 
 Plik `.exe` gry możesz też przeciągnąć na okno albo wcisnąć Enter w polu ścieżki.
 
-Język (przy pierwszym starcie zgodny z Windows), domyślne uprawnienia gości, kopiowanie linku do schowka i sprawdzanie aktualizacji są na zakładce **Ustawienia**. Sprawdzanie to jedno anonimowe zapytanie do github.com przy starcie, można je wyłączyć.
+Język (przy pierwszym starcie zgodny z Windows), domyślne uprawnienia gości, kopiowanie linku do schowka i sprawdzanie aktualizacji są na zakładce **Ustawienia**. Sprawdzanie to jedno anonimowe zapytanie do github.com przy starcie, można je wyłączyć. W **Ustawienia > Strumieniowanie** są bitrate hosta na gościa i **Jakość obrazu dla gości** (Wybiera gość / Szybka / Zrównoważona / Piękna): stała jakość obowiązuje wszystkich przez całą sesję i blokuje wybór w nakładce gości.
 
 <details>
 <summary><b>Więcej screenów</b></summary>
@@ -77,7 +77,7 @@ Język (przy pierwszym starcie zgodny z Windows), domyślne uprawnienia gości, 
 
 **Host na Steam Decku / Linuksie / macOS?** Nie. Host musi być na Windows x64. Goście mogą być na dowolnej platformie.
 
-**Coś się zepsuło po aktualizacji Steama.** [Zgłoś problem](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) i wklej tekst z **Ustawienia > Dane > Kopiuj raport diagnostyczny**: wersje aplikacji, Windows i klienta Steam, metody Remote Play znalezione w ostatniej sesji i koniec `%LOCALAPPDATA%\RemotePlayForever\launch.log`, z zamaskowanym folderem profilu, SteamID i linkami zaproszeń.
+**Coś się zepsuło po aktualizacji Steama.** [Zgłoś problem](https://github.com/KayZedd/remoteplayforever/issues/new?template=bug_report.yml) i wklej tekst z **Ustawienia > Dane > Kopiuj raport diagnostyczny**: wersje aplikacji, Windows i klienta Steam, metody Remote Play znalezione w ostatniej sesji, czy jest 32-bitowy pomocnik nakładki Steama, koniec `logs\streaming_log.txt` Steama i koniec `%LOCALAPPDATA%\RemotePlayForever\launch.log`, z zamaskowanym folderem profilu, SteamID, adresami IP i linkami zaproszeń.
 
 ## Jak to działa
 

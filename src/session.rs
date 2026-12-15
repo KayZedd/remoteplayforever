@@ -64,6 +64,8 @@ pub enum HostEvent {
     /// The whole friend list, as the Steam client knows it now.
     Friends(Vec<FriendState>),
     Error(String),
+    /// Something the host should know for the rest of the session; the session goes on.
+    Warning(String),
     Ready,
     Stopped,
 }
@@ -101,6 +103,7 @@ impl HostEvent {
                 serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
             ),
             HostEvent::Error(s) => format!("ERROR {}", one_line(s)),
+            HostEvent::Warning(s) => format!("WARNING {}", one_line(s)),
             HostEvent::Ready => "READY".to_string(),
             HostEvent::Stopped => "STOPPED".to_string(),
         };
@@ -124,6 +127,7 @@ impl HostEvent {
             "INVITED" => Some(HostEvent::Invited(rest.trim().parse().ok()?)),
             "FRIENDS" => Some(HostEvent::Friends(serde_json::from_str(rest).ok()?)),
             "ERROR" => Some(HostEvent::Error(rest.to_string())),
+            "WARNING" if !rest.is_empty() => Some(HostEvent::Warning(rest.to_string())),
             "MOTION_DISABLED" => Some(HostEvent::MotionDisabled),
             "READY" => Some(HostEvent::Ready),
             "STOPPED" => Some(HostEvent::Stopped),
@@ -181,6 +185,7 @@ pub struct Session {
 pub(crate) fn host_args(
     appid: u32,
     desktop_stream: bool,
+    launcher: Option<u32>,
     inputs: GuestInputs,
     bitrate_mbps: u32,
 ) -> Vec<String> {
@@ -192,6 +197,10 @@ pub(crate) fn host_args(
     ];
     if desktop_stream {
         args.push("--desktop-stream".into());
+    }
+    if let Some(pid) = launcher {
+        args.push("--launcher-pid".into());
+        args.push(pid.to_string());
     }
     for (allowed, flag) in [
         (inputs.keyboard, "--no-keyboard"),
@@ -207,15 +216,23 @@ pub(crate) fn host_args(
 
 impl Session {
     /// `bitrate_mbps` is the host bitrate per guest for this session; 0 keeps Steam's setting.
+    /// `launcher` is the overlay launcher's PID, for the host to check Steam captures the game.
     pub fn start(
         appid: u32,
         desktop_stream: bool,
+        launcher: Option<u32>,
         inputs: GuestInputs,
         bitrate_mbps: u32,
     ) -> Result<Self> {
         let exe = std::env::current_exe().context("current_exe")?;
         let mut cmd = Command::new(exe);
-        cmd.args(host_args(appid, desktop_stream, inputs, bitrate_mbps));
+        cmd.args(host_args(
+            appid,
+            desktop_stream,
+            launcher,
+            inputs,
+            bitrate_mbps,
+        ));
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -313,6 +330,7 @@ mod tests {
             ]),
             HostEvent::Friends(Vec::new()),
             HostEvent::Error("Steam is not running".into()),
+            HostEvent::Warning("Remote Play is turned off in Steam.".into()),
             HostEvent::Ready,
             HostEvent::Stopped,
         ];

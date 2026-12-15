@@ -16,6 +16,8 @@ use gpui_kit::*;
 pub struct SessionView {
     pub status: String,
     pub error: Option<String>,
+    /// Host warnings, each shown once for the rest of the session.
+    pub warnings: Vec<String>,
     pub link: Option<String>,
     pub ready: bool,
     pub motion: bool,
@@ -68,6 +70,11 @@ impl SessionView {
             // The window keeps the friend list; see `Shell::poll_session`.
             HostEvent::Friends(_) => {}
             HostEvent::Error(msg) => self.error = Some(msg),
+            HostEvent::Warning(msg) => {
+                if !self.warnings.contains(&msg) {
+                    self.warnings.push(msg);
+                }
+            }
             HostEvent::Stopped => self.status = tr("Session ended.", "Sesja zakończona.").into(),
         }
         None
@@ -194,6 +201,15 @@ impl Shell {
                 .child(err)
         });
 
+        let warnings = view.warnings.iter().map(|warning| {
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(theme.warning)
+                .child(Icon::new(IconName::TriangleAlert).small())
+                .child(warning.clone())
+        });
+
         let mut dock = v_flex()
             .flex_none()
             .gap_3()
@@ -203,7 +219,8 @@ impl Shell {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .child(header)
-            .children(error);
+            .children(error)
+            .children(warnings);
 
         if view.finished {
             return Some(dock.into_any_element());
@@ -464,6 +481,15 @@ mod tests {
         view.apply(HostEvent::Ready, false);
         view.apply(HostEvent::GuestConnected, false);
         view.apply(HostEvent::Error("boom".into()), false);
+        view.apply(HostEvent::Warning("off".into()), false);
+        view.apply(HostEvent::Status("later".into()), false);
+        view.apply(HostEvent::Warning("off".into()), false);
+        assert_eq!(
+            view.warnings,
+            vec!["off".to_string()],
+            "kept past later status, once"
+        );
+        view.apply(HostEvent::Status("hi".into()), false);
         assert_eq!(view.status, "hi");
         assert!(view.ready && view.guest_connected);
         assert_eq!(view.error.as_deref(), Some("boom"));

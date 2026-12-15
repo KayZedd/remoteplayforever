@@ -222,6 +222,7 @@ impl UI {
                 HostEvent::Error(msg) => {
                     println!("{} {msg}", tr("❌ Error:", "❌ Błąd:").red().bold())
                 }
+                HostEvent::Warning(msg) => println!("⚠️  {}", msg.yellow()),
                 HostEvent::Stopped => println!("🛑 {}", tr("Session ended.", "Sesja zakończona.")),
             }
         }

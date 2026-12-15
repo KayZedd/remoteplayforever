@@ -69,6 +69,10 @@ struct Cli {
     #[arg(long, hide = true)]
     desktop_stream: bool,
 
+    /// Internal (session host): PID of the overlay launcher the game runs under
+    #[arg(long, hide = true, value_name = "PID")]
+    launcher_pid: Option<u32>,
+
     /// Internal (session host): host bitrate per guest in Mbps, 0 for Steam's setting
     #[arg(long, hide = true, value_name = "MBPS")]
     bitrate: Option<u32>,
@@ -151,6 +155,7 @@ fn main() -> Result<()> {
         std::process::exit(rpt::run_host(
             appid,
             cli.desktop_stream,
+            cli.launcher_pid,
             inputs,
             cli.bitrate.unwrap_or(config.stream_bitrate_mbps),
             &config,
@@ -277,17 +282,19 @@ mod tests {
             mouse: false,
             controller: false,
         };
-        let args = session::host_args(480, true, inputs, 45);
+        let args = session::host_args(480, true, None, inputs, 45);
         let cli = Cli::try_parse_from(std::iter::once("remoteplayforever".to_string()).chain(args))
             .unwrap();
         assert_eq!(cli.host_session, Some(480));
         assert_eq!(cli.bitrate, Some(45));
         assert!(cli.desktop_stream && !cli.no_keyboard && cli.no_mouse && cli.no_controller);
+        assert_eq!(cli.launcher_pid, None);
 
-        let args = session::host_args(480, false, inputs, 0);
+        let args = session::host_args(480, false, Some(4242), inputs, 0);
         let cli = Cli::try_parse_from(std::iter::once("remoteplayforever".to_string()).chain(args))
             .unwrap();
         assert_eq!(cli.bitrate, Some(0));
         assert!(!cli.desktop_stream);
+        assert_eq!(cli.launcher_pid, Some(4242));
     }
 }
