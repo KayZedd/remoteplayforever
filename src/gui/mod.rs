@@ -4,6 +4,7 @@ mod demo;
 mod guide;
 mod icons;
 mod library;
+mod nav;
 mod session;
 mod settings;
 mod theme;
@@ -36,6 +37,8 @@ use std::time::Duration;
 
 /// How often a running session's events are read.
 const SESSION_POLL: Duration = Duration::from_millis(250);
+/// How often the gamepad is read while the window is in front.
+const PAD_POLL: Duration = Duration::from_millis(50);
 /// The Steam status is re-read every this many session polls (2 s).
 const STEAM_STATUS_TICKS: u32 = 8;
 
@@ -160,6 +163,10 @@ pub struct Shell {
     motion_port_input: Entity<InputState>,
     /// A message under the page header: (text, is_error).
     notice: Option<(String, bool)>,
+    /// Focused when no field is: arrow keys, Enter and Esc then move through the library.
+    focus: FocusHandle,
+    /// The library's scroll area; its children are the cards or rows.
+    library_scroll: ScrollHandle,
     session: Option<ActiveSession>,
     controller_tip_open: bool,
     steam_running: bool,
@@ -169,6 +176,7 @@ pub struct Shell {
     demo: Option<Vec<PathBuf>>,
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
+    _pad: Task<()>,
 }
 
 impl Shell {
@@ -346,6 +354,25 @@ impl Shell {
             }
         });
 
+        let pad = cx.spawn_in(window, async move |this, cx| {
+            let mut pad = nav::PadNav::default();
+            let started = std::time::Instant::now();
+            loop {
+                cx.background_executor().timer(PAD_POLL).await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    // Only the window in front listens, so a game played on the pad is left alone.
+                    let input = window.is_window_active().then(nav::read_pad).flatten();
+                    let now = started.elapsed().as_millis() as u64;
+                    if let Some(input) = pad.update(input, now) {
+                        this.navigate(input, window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
         let mut shell = Self {
             config,
             steam_found,
@@ -365,6 +392,8 @@ impl Shell {
             motion_ip_input,
             motion_port_input,
             notice: None,
+            focus: cx.focus_handle(),
+            library_scroll: ScrollHandle::new(),
             session: None,
             controller_tip_open: false,
             steam_running: demo.is_some() || crate::steam::active_user() != 0,
@@ -373,9 +402,11 @@ impl Shell {
             demo,
             _subscriptions: subscriptions,
             _poll: poll,
+            _pad: pad,
         };
         shell.refresh_entries();
         shell.refresh_placeholders(window, cx);
+        window.focus(&shell.focus, cx);
         if autostart.is_some() {
             shell.launch_from_inputs(cx);
         }
@@ -603,7 +634,92 @@ impl Shell {
         self.args_input
             .update(cx, |s, cx| s.set_value(args, window, cx));
         self.notice = None;
+        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Keys of the whole window. Arrows, Enter and Esc act only when no field has focus.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if mods.control && !mods.alt && key == "f" {
+            self.page = Page::Library;
+            let search = self.search_input.read(cx).focus_handle(cx);
+            window.focus(&search, cx);
+        } else if mods.modified() {
+            return;
+        } else if key == "f5" {
+            self.reload_library(cx);
+        } else if !self.focus.is_focused(window) {
+            if key == "escape" {
+                window.focus(&self.focus, cx);
+            }
+            return;
+        } else {
+            let input = match key {
+                "enter" => nav::PadInput::Confirm,
+                "escape" => nav::PadInput::Back,
+                key => match nav::Dir::from_key(key) {
+                    Some(dir) => nav::PadInput::Move(dir),
+                    None => return,
+                },
+            };
+            self.navigate(input, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    /// One step of keyboard or pad navigation.
+    fn navigate(&mut self, input: nav::PadInput, window: &mut Window, cx: &mut Context<Self>) {
+        match input {
+            nav::PadInput::Move(dir) if self.page == Page::Library => {
+                self.move_selection(dir, window, cx);
+            }
+            nav::PadInput::Move(_) => {}
+            nav::PadInput::Confirm => {
+                let ready = self.page == Page::Library
+                    && !self.session_active()
+                    && self.selected_path(cx).is_some_and(|p| self.game_exists(&p));
+                if ready {
+                    self.launch_from_inputs(cx);
+                }
+            }
+            nav::PadInput::Back if self.page != Page::Library => {
+                self.page = Page::Library;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            nav::PadInput::Back => {
+                for input in [&self.path_input, &self.args_input] {
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                self.notice = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Select the game next to the selected one, as laid out on screen, and scroll to it.
+    fn move_selection(&mut self, dir: nav::Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
+        let selected = self.selected_path(cx);
+        let shown = library::visible(&self.entries, self.filter, &query);
+        let current =
+            selected.and_then(|p| shown.iter().position(|e| library::same_path(&e.path, &p)));
+        let columns = match self.config.library_view {
+            crate::config::LibraryView::Grid => nav::columns(
+                (0..shown.len())
+                    .map_while(|ix| self.library_scroll.bounds_for_item(ix))
+                    .map(|b| f32::from(b.origin.y)),
+            ),
+            crate::config::LibraryView::List => 1,
+        };
+        let Some(ix) = nav::step(current, shown.len(), columns, dir) else {
+            return;
+        };
+        let (path, args) = (shown[ix].path.clone(), shown[ix].args.join(" "));
+        self.select_game(&path, &args, window, cx);
+        self.library_scroll.scroll_to_item(ix);
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -958,6 +1074,8 @@ impl Render for Shell {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_drop(paths, window, cx);
             }))

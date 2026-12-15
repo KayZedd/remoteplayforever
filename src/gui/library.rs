@@ -525,8 +525,11 @@ impl Shell {
             .collect();
         let empty = items.is_empty();
 
+        // Cards and rows are the scroll area's own children, so the scroll handle knows where
+        // each one is: keyboard moves scroll to them and read how many fit in a row.
         let body = div()
             .id("library-items")
+            .track_scroll(&self.library_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -548,18 +551,16 @@ impl Shell {
             )
         } else {
             match view {
-                LibraryView::Grid => body.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .content_start()
-                        .gap_x_3()
-                        .gap_y_4()
-                        .px_2()
-                        .pt_1()
-                        .children(items),
-                ),
-                LibraryView::List => body.child(v_flex().gap_px().children(items)),
+                LibraryView::Grid => body
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .gap_x_3()
+                    .gap_y_4()
+                    .px_6()
+                    .pt_1()
+                    .children(items),
+                LibraryView::List => body.flex().flex_col().gap_px().children(items),
             }
         };
 
@@ -590,8 +591,8 @@ impl Shell {
                                     .outline()
                                     .icon(IconName::RefreshCw)
                                     .tooltip(tr(
-                                        "Refresh the library: new Steam games, covers, play time",
-                                        "Odśwież bibliotekę: nowe gry Steam, okładki, czas gry",
+                                        "Refresh the library (F5): new Steam games, covers, play time",
+                                        "Odśwież bibliotekę (F5): nowe gry Steam, okładki, czas gry",
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.reload_library(cx);
